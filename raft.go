@@ -482,6 +482,14 @@ func newRaft(c *Config) *raft {
 	if !IsEmptyHardState(hs) {
 		r.loadState(hs)
 	}
+	// A node sends a vote only after a HardState holding it is durable. So if
+	// the durable term is below the log's last term (entries written, their
+	// HardState lost), the node sent no vote at any term >= that term, and
+	// raising the term with no vote is safe: it only rules out votes. With an
+	// empty log, lastID is the snapshot's.
+	if lastID.term > r.Term {
+		r.Term, r.Vote = lastID.term, None
+	}
 	if c.Applied > 0 {
 		raftlog.appliedTo(c.Applied, 0 /* size */)
 	}
