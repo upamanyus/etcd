@@ -25,6 +25,6 @@ ERROR ignoring MsgForgetLeader due to ReadOnlyLeaseBased
 
 raft-state
 ----
-1: StateLeader (Voter) Term:1 Lead:1
-2: StateFollower (Voter) Term:1 Lead:1
-3: StateFollower (Voter) Term:1 Lead:1
+1: StateLeader (Voter) Term:2 Lead:1
+2: StateFollower (Voter) Term:2 Lead:1
+3: StateFollower (Voter) Term:2 Lead:1

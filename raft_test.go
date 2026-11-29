@@ -1052,20 +1052,21 @@ func TestCommit(t *testing.T) {
 		{[]uint64{1}, index(1).terms(2), 2, 1},
 
 		// odd
-		{[]uint64{2, 1, 1}, index(1).terms(1, 2), 1, 1},
+		{[]uint64{2, 1, 1}, index(1).terms(1, 1), 1, 1},
 		{[]uint64{2, 1, 1}, index(1).terms(1, 1), 2, 0},
 		{[]uint64{2, 1, 2}, index(1).terms(1, 2), 2, 2},
 		{[]uint64{2, 1, 2}, index(1).terms(1, 1), 2, 0},
 
 		// even
-		{[]uint64{2, 1, 1, 1}, index(1).terms(1, 2), 1, 1},
+		{[]uint64{2, 1, 1, 1}, index(1).terms(1, 1), 1, 1},
 		{[]uint64{2, 1, 1, 1}, index(1).terms(1, 1), 2, 0},
-		{[]uint64{2, 1, 1, 2}, index(1).terms(1, 2), 1, 1},
+		{[]uint64{2, 1, 1, 2}, index(1).terms(1, 1), 1, 1},
 		{[]uint64{2, 1, 1, 2}, index(1).terms(1, 1), 2, 0},
 		{[]uint64{2, 1, 2, 2}, index(1).terms(1, 2), 2, 2},
 		{[]uint64{2, 1, 2, 2}, index(1).terms(1, 1), 2, 0},
 	}
 
+	// The durable term (smTerm) is at least the log's last term.
 	for i, tt := range tests {
 		storage := newTestMemoryStorage(withPeers(1))
 		storage.Append(tt.logs)
@@ -4029,19 +4030,21 @@ func TestFastLogRejection(t *testing.T) {
 			s1.snapshot.Metadata.ConfState = &pb.ConfState{Voters: []uint64{1, 2, 3}}
 			s1.Append(test.leaderLog)
 			last := test.leaderLog[len(test.leaderLog)-1]
+			// The durable terms are at least the last terms of both logs.
+			term := max(last.GetTerm(), test.followerLog[len(test.followerLog)-1].GetTerm())
 			s1.SetHardState(&pb.HardState{
-				Term:   new(last.GetTerm() - 1),
+				Term:   new(term),
 				Commit: new(last.GetIndex()),
 			})
 			n1 := newTestRaft(1, 10, 1, s1)
-			n1.becomeCandidate() // bumps Term to last.GetTerm()
+			n1.becomeCandidate() // bumps Term to term + 1
 			n1.becomeLeader()
 
 			s2 := NewMemoryStorage()
 			s2.snapshot.Metadata.ConfState = &pb.ConfState{Voters: []uint64{1, 2, 3}}
 			s2.Append(test.followerLog)
 			s2.SetHardState(&pb.HardState{
-				Term:   new(last.GetTerm()),
+				Term:   new(term + 1),
 				Vote:   new(uint64(1)),
 				Commit: new(uint64(0)),
 			})
