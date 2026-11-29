@@ -49,6 +49,13 @@ const (
 	// crash before its Save): the restart was not at it, and raft restarted with the log it had
 	// without it. It must stay dropped when a later commit reaches its index: a restart at it would
 	// read back a log raft never had (ReadAll's clearing at a received snapshot).
+	//
+	// A binary without SnapDropType (upstream etcd, or this fork before it) refuses a WAL that holds
+	// one: its ReadAll fails with "unexpected block type 6" and the member does not start (no
+	// panic, no wrong read). etcd's downgrade check (MinimalEtcdVersion) looks only at entries, so
+	// it does not see the record: a downgrade across this change is unsupported until the segments
+	// holding SnapDropType records are purged (after a snapshot above them, ReleaseLockTo and the
+	// WAL purge), or the member is removed and re-added with a fresh data directory.
 	SnapDropType
 
 	// warnSyncDuration is the amount of time allotted to an fsync before
@@ -108,7 +115,9 @@ type WAL struct {
 	enti  uint64 // index of the last entry saved to the wal
 	snapi uint64 // the highest snapshot index saved to or read from the wal
 	// drop: the hard state a write-mode ReadAll read when the WAL holds a snapshot record above its
-	// commit that no SnapDropType record dropped (RecordSnapshotDrop writes it); nil otherwise.
+	// commit that no SnapDropType record dropped (RecordSnapshotDrop writes it); nil otherwise, and
+	// nil again once anything is written after the read (Save, SaveSnapshot, cut): a drop decided
+	// from a read that later records extend could drop a snapshot record those records made valid.
 	drop    *raftpb.HardState
 	encoder *encoder // encoder to encode records
 
@@ -662,7 +671,7 @@ func (w *WAL) readAll() (metadata []byte, state *raftpb.HardState, ents []*raftp
 			}
 
 		case SnapDropType:
-			drop, derr := unmarshalSnapDrop(rec.Data)
+			drop, derr := UnmarshalSnapDrop(rec.Data)
 			if derr != nil {
 				state.Reset()
 				return nil, state, nil, derr
@@ -959,7 +968,8 @@ func segmentContainsSnapshot(lg *zap.Logger, dir, name string, index uint64) (bo
 // anything else is written, RecordSnapshotDrop writes a SnapDropType record of the hard state read,
 // synced, when the WAL holds such a record that no SnapDropType record dropped yet; otherwise it
 // writes nothing. A crash before the record is durable leaves the WAL as it was, and the next
-// restart drops the records again.
+// restart drops the records again. It writes nothing either when anything was written since
+// ReadAll: the drop was decided from that read, and a later record can make a snapshot record valid.
 func (w *WAL) RecordSnapshotDrop() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -986,7 +996,7 @@ const snapDropMagic = "\xffwal-snapdrop\x00"
 var errSnapDropData = errors.New("wal: SnapDropType record without its magic")
 
 // unmarshalSnapDrop returns the hard state of a SnapDropType record's data.
-func unmarshalSnapDrop(d []byte) (*raftpb.HardState, error) {
+func UnmarshalSnapDrop(d []byte) (*raftpb.HardState, error) {
 	if !bytes.HasPrefix(d, []byte(snapDropMagic)) {
 		return nil, errSnapDropData
 	}
@@ -1081,7 +1091,7 @@ func validSnapshotEntries(lg *zap.Logger, walDir string) ([]*walpb.Snapshot, err
 			state = MustUnmarshalState(rec.Data)
 		case SnapDropType:
 			// a restart dropped the records before it above its commit
-			drop, err := unmarshalSnapDrop(rec.Data)
+			drop, err := UnmarshalSnapDrop(rec.Data)
 			if err != nil {
 				return nil, err
 			}
@@ -1202,7 +1212,7 @@ func verifyRange(lg *zap.Logger, walDir string, snap *walpb.Snapshot, names []st
 		// are not necessary for validating the WAL contents
 		case EntryType:
 		case SnapDropType:
-			if _, err := unmarshalSnapDrop(rec.Data); err != nil {
+			if _, err := UnmarshalSnapDrop(rec.Data); err != nil {
 				return nil, err
 			}
 		case StateType:
@@ -1229,6 +1239,7 @@ func verifyRange(lg *zap.Logger, walDir string, snap *walpb.Snapshot, names []st
 // cut first creates a temp wal file and writes necessary headers into it.
 // Then cut atomically rename temp wal file to a wal file.
 func (w *WAL) cut() error {
+	w.drop = nil
 	// close old wal file; truncate to avoid wasting space if an early cut.
 	// Flush the encoder first, so that the offset is the end of the last frame: truncating at the
 	// flushed offset while the rest of a frame is still buffered would make the file hold that
@@ -1491,6 +1502,7 @@ func (w *WAL) Save(st *raftpb.HardState, ents []*raftpb.Entry) error {
 	if raft.IsEmptyHardState(st) && len(ents) == 0 {
 		return nil
 	}
+	w.drop = nil
 	if st == nil {
 		st = &raftpb.HardState{}
 	}
@@ -1550,6 +1562,7 @@ func (w *WAL) SaveSnapshot(e *walpb.Snapshot) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	w.drop = nil
 	rec := &walpb.Record{Type: new(SnapshotType), Data: b}
 	if err := w.encoder.encode(rec); err != nil {
 		return err

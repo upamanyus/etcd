@@ -144,6 +144,15 @@ func printRec(rec *walpb.Record, fromIndex *uint64, out io.Writer) {
 		if fromIndex == nil || *state.Commit >= *fromIndex {
 			fmt.Fprintf(out, "HardState: %s\n", state.String())
 		}
+	case wal.SnapDropType:
+		state, err := wal.UnmarshalSnapDrop(rec.Data)
+		if err != nil {
+			log.Printf("Invalid SnapDropType record: %v", err)
+			return
+		}
+		if fromIndex == nil || state.GetCommit() >= *fromIndex {
+			fmt.Fprintf(out, "SnapDrop: snapshots above commit %d dropped (HardState: %s)\n", state.GetCommit(), state.String())
+		}
 	default:
 		log.Printf("Unexpected WAL log type: %d", rec.GetType())
 	}

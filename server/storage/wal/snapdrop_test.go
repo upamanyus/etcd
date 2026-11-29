@@ -82,7 +82,7 @@ func records(t *testing.T, dir string) [][2]int64 {
 		case StateType:
 			out = append(out, [2]int64{rec.GetType(), int64(MustUnmarshalState(rec.Data).GetCommit())})
 		case SnapDropType:
-			h, err := unmarshalSnapDrop(rec.Data)
+			h, err := UnmarshalSnapDrop(rec.Data)
 			require.NoError(t, err)
 			out = append(out, [2]int64{rec.GetType(), int64(h.GetCommit())})
 		case CrcType:
@@ -392,4 +392,49 @@ func TestSnapDropAfterPurge(t *testing.T) {
 	assert.Equal(t, uint64(150), start.GetIndex())
 	assert.Equal(t, uint64(199), st.GetCommit())
 	assert.Len(t, ents, 49)
+}
+
+// RecordSnapshotDrop writes nothing once anything was written after the ReadAll whose read decided
+// the drop: a later record can make the snapshot record valid (review F1: ReadAll, then a received
+// snapshot at 12 and its Save, then RecordSnapshotDrop wrote a SnapDropType record of commit 5,
+// which dropped the valid record 12 for good).
+func TestRecordSnapshotDropAfterWriteWritesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(t *testing.T, w *WAL)
+		valid []uint64
+	}{
+		{"SaveSnapshot and Save", func(t *testing.T, w *WAL) {
+			require.NoError(t, w.SaveSnapshot(snapAt(12, 1)))
+			require.NoError(t, w.Save(hsAt(1, 12), nil))
+		}, []uint64{0, 10, 12}},
+		{"SaveSnapshot", func(t *testing.T, w *WAL) {
+			require.NoError(t, w.SaveSnapshot(snapAt(3, 1)))
+		}, []uint64{0, 3}},
+		{"Save", func(t *testing.T, w *WAL) {
+			require.NoError(t, w.Save(hsAt(3, 11), nil))
+		}, []uint64{0, 10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := danglingWAL(t)
+			w, err := Open(zaptest.NewLogger(t), dir, snapAt(0, 0))
+			require.NoError(t, err)
+			_, _, _, err = w.ReadAll()
+			require.NoError(t, err)
+			tc.write(t, w)
+			require.NoError(t, w.RecordSnapshotDrop())
+			require.NoError(t, w.Close())
+			assert.Equal(t, 0, countType(records(t, dir), SnapDropType))
+			assert.Equal(t, tc.valid, validIndexes(t, dir))
+		})
+	}
+}
+
+// RecordSnapshotDrop with nothing to drop, or called twice, writes nothing more.
+func TestRecordSnapshotDropOnce(t *testing.T) {
+	dir := danglingWAL(t)
+	w, _, _, _ := restartWAL(t, dir)
+	require.NoError(t, w.RecordSnapshotDrop())
+	require.NoError(t, w.Close())
+	assert.Equal(t, 1, countType(records(t, dir), SnapDropType))
 }
