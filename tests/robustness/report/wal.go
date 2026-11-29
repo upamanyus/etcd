@@ -407,7 +407,7 @@ func ReadAllWALEntries(lg *zap.Logger, dirpath string) (state *raftpb.HardState,
 				return state, nil, wal.ErrCRCMismatch
 			}
 			decoder.UpdateCRC(rec.GetCrc())
-		case wal.SnapshotType:
+		case wal.SnapshotType, wal.SnapDropType:
 		default:
 			return state, nil, fmt.Errorf("unexpected block type %d", rec.GetType())
 		}

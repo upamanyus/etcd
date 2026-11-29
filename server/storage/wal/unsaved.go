@@ -65,7 +65,7 @@ func Unsaved(lg *zap.Logger, dirpath string) (bool, error) {
 		switch rec.GetType() {
 		case EntryType:
 			entries = true
-		case StateType:
+		case StateType, SnapDropType:
 			return false, nil
 		case SnapshotType:
 			var snap walpb.Snapshot

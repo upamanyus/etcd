@@ -852,6 +852,10 @@ func openWALFromSnapshot(cfg config.ServerConfig, snapshot *raftpb.Snapshot) (*w
 			}
 			continue
 		}
+		// The snapshot records above the commit the restart left out stay out (wal.SnapDropType).
+		if err = w.RecordSnapshotDrop(); err != nil {
+			cfg.Logger.Fatal("failed to record the dropped WAL snapshot records", zap.Error(err))
+		}
 		var metadata etcdserverpb.Metadata
 		pbutil.MustUnmarshalMessage(&metadata, wmetadata)
 		id := types.ID(metadata.GetNodeID())
