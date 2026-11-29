@@ -480,6 +480,16 @@ func newRaft(c *Config) *raft {
 	assertConfStatesEquivalent(r.logger, cs, r.switchToConfig(cfg, trk))
 
 	if !IsEmptyHardState(hs) {
+		// Every entry up to the storage's first index - 1 (its snapshot, or the
+		// point it was compacted at) is committed: the application snapshots
+		// and compacts only at an index raft handed back as committed, and
+		// installs only snapshots raft emitted. So if the durable commit is
+		// below it (the snapshot written, the HardState that covers it lost),
+		// raising the commit to it is safe. With no HardState, newLog already
+		// set the commit there.
+		if hs.GetCommit() < raftlog.committed {
+			hs = &pb.HardState{Term: new(hs.GetTerm()), Vote: new(hs.GetVote()), Commit: new(raftlog.committed)}
+		}
 		r.loadState(hs)
 	}
 	// A node sends a vote only after a HardState holding it is durable. So if

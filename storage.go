@@ -240,6 +240,9 @@ func (ms *MemoryStorage) ApplySnapshot(snap *pb.Snapshot) error {
 // can be used to reconstruct the state at that point.
 // If any configuration changes have been made since the last compaction,
 // the result of the last ApplyConfChange must be passed in.
+// It is the application's responsibility to snapshot only at an index raft
+// has handed back as committed (at most raftLog.applied): at a restart, raft
+// takes every entry up to the snapshot as committed.
 func (ms *MemoryStorage) CreateSnapshot(i uint64, cs *pb.ConfState, data []byte) (*pb.Snapshot, error) {
 	ms.Lock()
 	defer ms.Unlock()
@@ -264,7 +267,8 @@ func (ms *MemoryStorage) CreateSnapshot(i uint64, cs *pb.ConfState, data []byte)
 
 // Compact discards all log entries prior to compactIndex.
 // It is the application's responsibility to not attempt to compact an index
-// greater than raftLog.applied.
+// greater than raftLog.applied: at a restart, raft takes every entry up to
+// FirstIndex()-1 as committed.
 func (ms *MemoryStorage) Compact(compactIndex uint64) error {
 	ms.Lock()
 	defer ms.Unlock()
