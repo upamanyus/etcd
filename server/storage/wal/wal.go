@@ -1095,7 +1095,14 @@ func verifyRange(lg *zap.Logger, walDir string, snap *walpb.Snapshot, names []st
 // cut first creates a temp wal file and writes necessary headers into it.
 // Then cut atomically rename temp wal file to a wal file.
 func (w *WAL) cut() error {
-	// close old wal file; truncate to avoid wasting space if an early cut
+	// close old wal file; truncate to avoid wasting space if an early cut.
+	// Flush the encoder first, so that the offset is the end of the last frame: truncating at the
+	// flushed offset while the rest of a frame is still buffered would make the file hold that
+	// frame's first part followed by the truncate's zeros until the flush below, a torn frame that a
+	// power loss in between could leave on disk. The final file is the same either way.
+	if err := w.encoder.flush(); err != nil {
+		return err
+	}
 	off, serr := w.tail().Seek(0, io.SeekCurrent)
 	if serr != nil {
 		return serr
