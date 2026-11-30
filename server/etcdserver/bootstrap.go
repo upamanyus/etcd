@@ -30,10 +30,8 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 
-	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/client/pkg/v3/fileutil"
 	"go.etcd.io/etcd/client/pkg/v3/types"
-	"go.etcd.io/etcd/pkg/v3/pbutil"
 	"go.etcd.io/etcd/server/v3/config"
 	"go.etcd.io/etcd/server/v3/etcdserver/api"
 	"go.etcd.io/etcd/server/v3/etcdserver/api/membership"
@@ -856,10 +854,9 @@ func openWALFromSnapshot(cfg config.ServerConfig, snapshot *raftpb.Snapshot) (*w
 		if err = w.RecordSnapshotDrop(); err != nil {
 			cfg.Logger.Fatal("failed to record the dropped WAL snapshot records", zap.Error(err))
 		}
-		var metadata etcdserverpb.Metadata
-		pbutil.MustUnmarshalMessage(&metadata, wmetadata)
-		id := types.ID(metadata.GetNodeID())
-		cid := types.ID(metadata.GetClusterID())
+		nodeID, clusterID := unmarshalWALMetadata(wmetadata)
+		id := types.ID(nodeID)
+		cid := types.ID(clusterID)
 		meta := &snapshotMetadata{clusterID: cid, nodeID: id}
 		return w, st, ents, snapshot, meta
 	}
@@ -870,12 +867,7 @@ type snapshotMetadata struct {
 }
 
 func bootstrapNewWAL(cfg config.ServerConfig, cl *bootstrappedCluster) *bootstrappedWAL {
-	metadata := pbutil.MustMarshalMessage(
-		&etcdserverpb.Metadata{
-			NodeID:    new(uint64(cl.nodeID)),
-			ClusterID: new(uint64(cl.cl.ID())),
-		},
-	)
+	metadata := marshalWALMetadata(uint64(cl.nodeID), uint64(cl.cl.ID()))
 	w, err := wal.Create(cfg.Logger, cfg.WALDir(), metadata)
 	if err != nil {
 		cfg.Logger.Panic("failed to create WAL", zap.Error(err))
