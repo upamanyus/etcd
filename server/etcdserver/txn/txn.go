@@ -336,6 +336,11 @@ func compareKV(c *pb.Compare, ckv *mvccpb.KeyValue) bool {
 }
 
 func IsTxnSerializable(r *pb.TxnRequest) bool {
+	// A txn without operations asks for no serializable read, but its
+	// comparisons read keys: it must be served linearizably.
+	if len(r.Success) == 0 && len(r.Failure) == 0 {
+		return false
+	}
 	for _, u := range r.Success {
 		if r := u.GetRequestRange(); r == nil || !r.Serializable {
 			return false
