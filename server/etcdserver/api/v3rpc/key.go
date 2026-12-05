@@ -230,6 +230,12 @@ func checkTxnRequest(r *pb.TxnRequest, maxTxnOps int) error {
 	return nil
 }
 
+// nestedIntervals are the puts and deletes of a nested txn's two branches.
+type nestedIntervals struct {
+	putsThen, putsElse map[string]struct{}
+	delsThen, delsElse adt.IntervalTree
+}
+
 // checkIntervals tests whether puts and deletes overlap for a list of ops. If
 // there is an overlap, returns an error. If no overlap, return put and delete
 // sets for recursive evaluation.
@@ -264,6 +270,7 @@ func checkIntervals(reqs []*pb.RequestOp) (map[string]struct{}, adt.IntervalTree
 
 	// collect children puts/deletes
 	puts := make(map[string]struct{})
+	var nested []nestedIntervals
 	for _, req := range reqs {
 		tv, ok := req.Request.(*pb.RequestOp_RequestTxn)
 		if !ok {
@@ -301,6 +308,26 @@ func checkIntervals(reqs []*pb.RequestOp) (map[string]struct{}, adt.IntervalTree
 		}
 		dels.Union(delsThen, adt.NewStringAffineInterval("\x00", ""))
 		dels.Union(delsElse, adt.NewStringAffineInterval("\x00", ""))
+		nested = append(nested, nestedIntervals{putsThen: putsThen, putsElse: putsElse, delsThen: delsThen, delsElse: delsElse})
+	}
+
+	// the loop above checked each child's puts against the deletes of the
+	// children before it; check them against the deletes of the children after it
+	later := adt.NewIntervalTree()
+	for i := len(nested) - 1; i >= 0; i-- {
+		n := nested[i]
+		for k := range n.putsThen {
+			if later.Intersects(adt.NewStringAffinePoint(k)) {
+				return nil, dels, rpctypes.ErrGRPCDuplicateKey
+			}
+		}
+		for k := range n.putsElse {
+			if later.Intersects(adt.NewStringAffinePoint(k)) {
+				return nil, dels, rpctypes.ErrGRPCDuplicateKey
+			}
+		}
+		later.Union(n.delsThen, adt.NewStringAffineInterval("\x00", ""))
+		later.Union(n.delsElse, adt.NewStringAffineInterval("\x00", ""))
 	}
 
 	// collect and check this level's puts
