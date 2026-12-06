@@ -526,7 +526,7 @@ func (s *EtcdServer) LeaseRenew(ctx context.Context, id lease.LeaseID) (int64, e
 			return 0, err
 		}
 
-		ttl, err := s.lessor.Renew(id)
+		ttl, err := s.leaseRenewAsLeader(ctx, id)
 		if err == nil { // already requested to primary lessor(leader)
 			return ttl, nil
 		}
@@ -634,39 +634,80 @@ func (s *EtcdServer) checkLeaseTimeToLive(ctx context.Context, leaseID lease.Lea
 	return rev, nil
 }
 
+// leaseRenewAsLeader renews the lease id in this member's lessor, as the
+// leader, for a client of this member or one forwarded by another member
+// (leasehttp). The renewal is acknowledged only once a quorum has confirmed,
+// after the renewal, this member's leadership of the term in which its lessor
+// was promoted (confirmLeadership): every later leader is then elected after
+// the renewal, and its lessor's promotion extends the lease past it. A lessor
+// that is primary only because its member has not yet processed its
+// deposition renews nothing that the client is told of. "Not found" is
+// answered once every entry committed before such a confirmation is applied,
+// so a lease granted before the request is found.
+func (s *EtcdServer) leaseRenewAsLeader(ctx context.Context, id lease.LeaseID) (int64, error) {
+	term := s.leaseTerm.Load()
+	ttl, err := s.lessor.Renew(id)
+	if errorspkg.Is(err, lease.ErrLeaseNotFound) {
+		if cerr := s.confirmLeadership(ctx, term); cerr != nil {
+			return -1, lease.ErrNotPrimary
+		}
+		ttl, err = s.lessor.Renew(id)
+	}
+	if err != nil {
+		return -1, err
+	}
+	if cerr := s.confirmLeadership(ctx, term); cerr != nil {
+		return -1, lease.ErrNotPrimary
+	}
+	return ttl, nil
+}
+
+// leaseTimeToLiveAsLeader answers r from this member's lessor, as the leader,
+// for a client of this member or one forwarded by another member (leasehttp),
+// once a quorum has confirmed, after the request, this member's leadership of
+// the term in which its lessor was promoted, and every entry committed before
+// that confirmation is applied (confirmLeadership): a deposed leader does not
+// answer, and a new leader whose commit index lags (until its term's first
+// entry commits) does not answer from a lessor that lacks a granted lease.
+func (s *EtcdServer) leaseTimeToLiveAsLeader(ctx context.Context, r *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error) {
+	if err := s.confirmLeadership(ctx, s.leaseTerm.Load()); err != nil {
+		// NOTE: lease.ErrNotPrimary is not retryable error for
+		// client. Instead, uses ErrLeaderChanged.
+		return nil, errors.ErrLeaderChanged
+	}
+
+	// gofail: var beforeLookupWhenLeaseTimeToLive struct{}
+
+	// primary; timetolive directly from leader
+	le := s.lessor.Lookup(lease.LeaseID(r.ID))
+	if le == nil {
+		return nil, lease.ErrLeaseNotFound
+	}
+	// TODO: fill out ResponseHeader
+	resp := &pb.LeaseTimeToLiveResponse{Header: &pb.ResponseHeader{}, ID: r.ID, TTL: int64(le.Remaining().Seconds()), GrantedTTL: le.TTL()}
+	if r.Keys {
+		ks := le.Keys()
+		kbs := make([][]byte, len(ks))
+		for i := range ks {
+			kbs[i] = []byte(ks[i])
+		}
+		resp.Keys = kbs
+	}
+
+	// The leasor could be demoted if leader changed during lookup.
+	// We should return error to force retry instead of returning
+	// incorrect remaining TTL.
+	if le.Demoted() {
+		// NOTE: lease.ErrNotPrimary is not retryable error for
+		// client. Instead, uses ErrLeaderChanged.
+		return nil, errors.ErrLeaderChanged
+	}
+	return resp, nil
+}
+
 func (s *EtcdServer) leaseTimeToLive(ctx context.Context, r *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error) {
 	if s.isLeader() {
-		if err := s.waitAppliedIndex(); err != nil {
-			return nil, err
-		}
-
-		// gofail: var beforeLookupWhenLeaseTimeToLive struct{}
-
-		// primary; timetolive directly from leader
-		le := s.lessor.Lookup(lease.LeaseID(r.ID))
-		if le == nil {
-			return nil, lease.ErrLeaseNotFound
-		}
-		// TODO: fill out ResponseHeader
-		resp := &pb.LeaseTimeToLiveResponse{Header: &pb.ResponseHeader{}, ID: r.ID, TTL: int64(le.Remaining().Seconds()), GrantedTTL: le.TTL()}
-		if r.Keys {
-			ks := le.Keys()
-			kbs := make([][]byte, len(ks))
-			for i := range ks {
-				kbs[i] = []byte(ks[i])
-			}
-			resp.Keys = kbs
-		}
-
-		// The leasor could be demoted if leader changed during lookup.
-		// We should return error to force retry instead of returning
-		// incorrect remaining TTL.
-		if le.Demoted() {
-			// NOTE: lease.ErrNotPrimary is not retryable error for
-			// client. Instead, uses ErrLeaderChanged.
-			return nil, errors.ErrLeaderChanged
-		}
-		return resp, nil
+		return s.leaseTimeToLiveAsLeader(ctx, r)
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, s.Cfg.ReqTimeout())
@@ -1090,6 +1131,12 @@ func (s *EtcdServer) doSerialize(ctx context.Context, chk func(*auth.AuthInfo) e
 }
 
 func (s *EtcdServer) processInternalRaftRequestOnce(ctx context.Context, r *pb.InternalRaftRequest) (*apply2.Result, error) {
+	return s.processInternalRaftRequestOnceInTerm(ctx, r, 0)
+}
+
+// processInternalRaftRequestOnceInTerm is processInternalRaftRequestOnce with
+// the proposal made by proposeInTerm, unless term is 0.
+func (s *EtcdServer) processInternalRaftRequestOnceInTerm(ctx context.Context, r *pb.InternalRaftRequest, term uint64) (*apply2.Result, error) {
 	ai := s.getAppliedIndex()
 	ci := s.getCommittedIndex()
 
@@ -1144,7 +1191,11 @@ func (s *EtcdServer) processInternalRaftRequestOnce(ctx context.Context, r *pb.I
 
 	span := trace.SpanFromContext(ctx)
 	span.AddEvent("Send raft proposal")
-	err = s.r.Propose(cctx, data)
+	if term == 0 {
+		err = s.r.Propose(cctx, data)
+	} else {
+		err = s.proposeInTerm(cctx, term, data)
+	}
 	if err != nil {
 		proposalsFailed.Inc()
 		s.w.Trigger(id, nil) // GC wait

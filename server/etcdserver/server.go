@@ -213,6 +213,12 @@ type EtcdServer struct {
 	committedIndex    atomic.Uint64
 	term              atomic.Uint64
 	lead              atomic.Uint64
+	// leaseTerm is the raft term of the entry whose apply last promoted the
+	// lessor, stored after the promotion: the lessor's expiries count every
+	// renewal of a lease acknowledged before that term's leader confirmed
+	// its leadership (leaseRenewAsLeader) only while this member is the
+	// leader of that term.
+	leaseTerm atomic.Uint64
 
 	consistIndex cindex.ConsistentIndexer // consistIndex is used to get/set/save consistentIndex
 	r            raftNode                 // uses 64-bit atomics; keep 64-bit aligned.
@@ -641,7 +647,7 @@ func (s *EtcdServer) LeaseHandler() http.Handler {
 	if s.lessor == nil {
 		return nil
 	}
-	return leasehttp.NewHandler(s.lessor, s.ApplyWaitCommit)
+	return leasehttp.NewHandler(s.ApplyWaitCommit, s.leaseRenewAsLeader, s.leaseTimeToLiveAsLeader)
 }
 
 func (s *EtcdServer) RaftHandler() http.Handler { return s.r.transport.Handler() }
@@ -884,7 +890,7 @@ func (s *EtcdServer) revokeExpiredLeases(leases []*lease.Lease) {
 			f := func(lid int64) {
 				s.GoAttach(func() {
 					ctx := s.authStore.WithRoot(s.ctx)
-					_, lerr := s.LeaseRevoke(ctx, &pb.LeaseRevokeRequest{ID: lid})
+					lerr := s.revokeExpiredLease(ctx, lid)
 					if lerr == nil {
 						leaseExpired.Inc()
 					} else {
@@ -902,6 +908,68 @@ func (s *EtcdServer) revokeExpiredLeases(leases []*lease.Lease) {
 			f(int64(curLease.ID))
 		}
 	})
+}
+
+// revokeExpiredLease revokes the lease lid if it is expired in this member's
+// lessor, through an entry that only this member appends, as the leader of the
+// term of its lessor's last promotion (proposeInTerm): a revocation that this
+// member decides as a stale leader (one paused after ensureLeadership, or
+// after its lessor found the lease expired) is dropped, never forwarded to
+// the new leader. An entry of that term commits, if at all, before the next
+// leader's first entry, so before that leader promotes its lessor and renews
+// any lease. See https://github.com/etcd-io/etcd/issues/15247.
+func (s *EtcdServer) revokeExpiredLease(ctx context.Context, lid int64) error {
+	// The term is read before the lease: a lessor found primary after this
+	// read is the one this term's promotion made, or this member has left
+	// the term (and the proposal is dropped).
+	term := s.leaseTerm.Load()
+	if term == 0 {
+		return lease.ErrNotPrimary
+	}
+	if l := s.lessor.Lookup(lease.LeaseID(lid)); l == nil || l.Remaining() > 0 {
+		// revoked already, or renewed since the lessor found it expired
+		return nil
+	}
+	result, err := s.processInternalRaftRequestOnceInTerm(ctx, &pb.InternalRaftRequest{LeaseRevoke: &pb.LeaseRevokeRequest{ID: lid}}, term)
+	if err != nil {
+		return err
+	}
+	return result.Err
+}
+
+// proposeInTerm proposes data as an entry that only this member appends, as
+// the leader of raft term term. Raft compares a proposal's term with its own
+// (raft.Step): it ignores the proposal if its term is past term, and a
+// follower or candidate of term knows no leader of term but itself, so it
+// drops the proposal rather than forward it. Raft does not report the drop to
+// a proposal made by Step; the caller's wait times out.
+func (s *EtcdServer) proposeInTerm(ctx context.Context, term uint64, data []byte) error {
+	return s.r.Step(ctx, &raftpb.Message{
+		Type:    raftpb.MsgProp.Enum(),
+		Term:    &term,
+		Entries: []*raftpb.Entry{{Data: data}},
+	})
+}
+
+// confirmLeadership returns nil once this member, as the leader of raft term
+// term, has had its leadership confirmed by a quorum after the call began (a
+// linearizable read, whose ReadIndex request is sent after the call, so a
+// quorum acknowledged a heartbeat of term term sent after it), with every
+// entry committed before that point applied. A leader of any later term was
+// elected after that confirmation.
+func (s *EtcdServer) confirmLeadership(ctx context.Context, term uint64) error {
+	cctx, cancel := context.WithTimeout(ctx, s.Cfg.ReqTimeout())
+	defer cancel()
+	if err := s.read.LinearizableReadNotify(cctx); err != nil {
+		return err
+	}
+	// Leader of term now, and of term when the lessor was promoted in it, so
+	// leader of term throughout, in particular when it served the ReadIndex.
+	st := s.raftStatus()
+	if st.GetTerm() != term || st.RaftState != raft.StateLeader {
+		return lease.ErrNotPrimary
+	}
+	return nil
 }
 
 // isActive checks if the etcd instance is still actively processing the
@@ -2001,6 +2069,7 @@ func (s *EtcdServer) applyEntryNormal(e *raftpb.Entry, shouldApplyV3 membership.
 		// applying all entries from the last term.
 		if s.isLeader() {
 			s.lessor.Promote(s.Cfg.ElectionTimeout())
+			s.leaseTerm.Store(e.GetTerm())
 		}
 		return
 	}
