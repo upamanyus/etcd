@@ -214,6 +214,19 @@ type EtcdServer struct {
 	term              atomic.Uint64
 	lead              atomic.Uint64
 
+	// leaseClaimLatest is the latest applied lease-primary claim (nil: none),
+	// from the applied entries alone (lease_primary.go).
+	leaseClaimLatest atomic.Pointer[leaseClaim]
+	// leaseClaimMine is the claim whose apply promoted this member's lessor, 0
+	// while the lessor is demoted; leasePrimaryMu orders its changes with the
+	// lessor's Promote and Demote.
+	leaseClaimMine atomic.Uint64
+	leasePrimaryMu sync.Mutex
+	// leaseConf is the latest confirmation of this member's claim.
+	leaseConf atomic.Pointer[leaseConfirmation]
+	// leasePrimaryKickC wakes leasePrimaryLoop.
+	leasePrimaryKickC chan struct{}
+
 	consistIndex cindex.ConsistentIndexer // consistIndex is used to get/set/save consistentIndex
 	r            raftNode                 // uses 64-bit atomics; keep 64-bit aligned.
 
@@ -389,6 +402,7 @@ func NewServer(cfg config.ServerConfig) (srv *EtcdServer, err error) {
 	if err = srv.restoreAlarms(); err != nil {
 		return nil, err
 	}
+	srv.loadLeaseClaim(srv.be)
 	srv.uberApply = srv.NewUberApplier()
 
 	if srv.FeatureEnabled(features.LeaseCheckpoint) {
@@ -540,6 +554,7 @@ func (s *EtcdServer) Start() {
 	s.GoAttach(s.monitorKVHash)
 	s.GoAttach(s.monitorCompactHash)
 	s.GoAttach(s.monitorDowngrade)
+	s.GoAttach(s.leasePrimaryLoop)
 }
 
 // start prepares and starts server in a new goroutine. It is no longer safe to
@@ -573,6 +588,8 @@ func (s *EtcdServer) start() {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.read = read.NewRead(s, &s.r)
 	s.leaderChanged = notify.NewNotifier()
+	s.leasePrimaryKickC = make(chan struct{}, 1)
+	s.leaseConf.Store(&leaseConfirmation{done: make(chan struct{})})
 	if s.ClusterVersion() != nil {
 		lg.Info(
 			"starting etcd server",
@@ -641,7 +658,7 @@ func (s *EtcdServer) LeaseHandler() http.Handler {
 	if s.lessor == nil {
 		return nil
 	}
-	return leasehttp.NewHandler(s.lessor, s.ApplyWaitCommit)
+	return leasehttp.NewHandler(s.ApplyWaitCommit, s.leaseRenewAsPrimary, s.leaseTimeToLiveAsPrimary)
 }
 
 func (s *EtcdServer) RaftHandler() http.Handler { return s.r.transport.Handler() }
@@ -769,9 +786,9 @@ func (s *EtcdServer) run() {
 		updateLead: func(lead uint64) { s.setLead(lead) },
 		updateLeadership: func(newLeader bool) {
 			if !s.isLeader() {
-				if s.lessor != nil {
-					s.lessor.Demote()
-				}
+				// A liveness hint: the lessor stays demoted until this member
+				// applies a claim of its own again.
+				s.leaseDemote()
 				if s.compactor != nil {
 					s.compactor.Pause()
 				}
@@ -787,6 +804,7 @@ func (s *EtcdServer) run() {
 				}
 			}
 			if newLeader {
+				s.kickLeasePrimary()
 				s.leaderChanged.Notify()
 			}
 			// TODO: remove the nil checking
@@ -884,7 +902,7 @@ func (s *EtcdServer) revokeExpiredLeases(leases []*lease.Lease) {
 			f := func(lid int64) {
 				s.GoAttach(func() {
 					ctx := s.authStore.WithRoot(s.ctx)
-					_, lerr := s.LeaseRevoke(ctx, &pb.LeaseRevokeRequest{ID: lid})
+					lerr := s.revokeExpiredLease(ctx, lid)
 					if lerr == nil {
 						leaseExpired.Inc()
 					} else {
@@ -1097,6 +1115,7 @@ func (s *EtcdServer) applySnapshot(ep *etcdProgress, toApply *toApply) {
 		lg.Info("restoring lease store")
 
 		s.lessor.Recover(newbe, func() lease.TxnDelete { return s.kv.Write(traceutil.TODO()) })
+		s.loadLeaseClaim(newbe)
 
 		lg.Info("restored lease store")
 	}
@@ -1206,6 +1225,7 @@ func (s *EtcdServer) NewUberApplier() apply.UberApplier {
 		Backend:                      s.be,
 		QuotaBackendBytesCfg:         s.Cfg.QuotaBackendBytes,
 		WarningApplyDuration:         s.Cfg.WarningApplyDuration,
+		LeasePrimary:                 s,
 	}
 	return apply.NewUberApplier(opts)
 }
@@ -1996,12 +2016,8 @@ func (s *EtcdServer) applyEntryNormal(e *raftpb.Entry, shouldApplyV3 membership.
 	// skip it in advance to avoid some potential bug in the future
 	if len(e.Data) == 0 {
 		s.firstCommitInTerm.Notify()
-
-		// promote lessor when the local member is leader and finished
-		// applying all entries from the last term.
-		if s.isLeader() {
-			s.lessor.Promote(s.Cfg.ElectionTimeout())
-		}
+		// The lessor is promoted when this member applies its own lease-primary
+		// claim (ApplyLeasePrimary), not here.
 		return
 	}
 

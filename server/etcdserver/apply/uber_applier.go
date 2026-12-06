@@ -24,6 +24,7 @@ import (
 	"go.etcd.io/etcd/server/v3/etcdserver/api/membership"
 	"go.etcd.io/etcd/server/v3/etcdserver/api/v3alarm"
 	"go.etcd.io/etcd/server/v3/etcdserver/txn"
+	"go.etcd.io/etcd/server/v3/lease"
 	"go.etcd.io/etcd/server/v3/storage/mvcc"
 )
 
@@ -42,6 +43,8 @@ type uberApplier struct {
 
 	// This is the applier used for wrapping when alarms change
 	applyV3base applierV3
+
+	leasePrimary LeasePrimaryApplier
 }
 
 func NewUberApplier(opts ApplierOptions) UberApplier {
@@ -53,6 +56,7 @@ func NewUberApplier(opts ApplierOptions) UberApplier {
 		warningApplyDuration: opts.WarningApplyDuration,
 		applyV3:              applyV3base,
 		applyV3base:          applyV3base,
+		leasePrimary:         opts.LeasePrimary,
 	}
 	ua.restoreAlarms()
 	return ua
@@ -148,7 +152,16 @@ func (a *uberApplier) dispatch(r *InternalRaftRequestWrapper, shouldApplyV3 memb
 		ar.Resp, ar.Err = a.applyV3.LeaseGrant(r.LeaseGrant)
 	case r.LeaseRevoke != nil:
 		op = "LeaseRevoke"
-		ar.Resp, ar.Err = a.applyV3.LeaseRevoke(r.LeaseRevoke)
+		if r.LeaseRevokeClaim != 0 && !a.leasePrimary.LeaseClaimCurrent(r.LeaseRevokeClaim) {
+			// A revocation of an expired lease, made by a lessor primary under a
+			// claim that a later claim has superseded: skipped on every member.
+			ar.Err = lease.ErrNotPrimary
+		} else {
+			ar.Resp, ar.Err = a.applyV3.LeaseRevoke(r.LeaseRevoke)
+		}
+	case r.LeasePrimary != nil:
+		op = "LeasePrimary"
+		a.leasePrimary.ApplyLeasePrimary(r.LeasePrimary.MemberId)
 	case r.LeaseCheckpoint != nil:
 		op = "LeaseCheckpoint"
 		ar.Resp, ar.Err = a.applyV3.LeaseCheckpoint(r.LeaseCheckpoint)

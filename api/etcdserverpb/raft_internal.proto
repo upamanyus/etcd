@@ -41,6 +41,16 @@ message InternalRaftRequest {
 
   LeaseCheckpointRequest lease_checkpoint = 11 [(versionpb.etcd_version_field) = "3.4"];
 
+  // lease_revoke_claim, if not zero, tags lease_revoke as a revocation of an
+  // expired lease by the lessor primary under the claim lease_revoke_claim
+  // (the log index of its lease_primary entry): it is applied only if that
+  // claim is still the latest applied one, and skipped otherwise.
+  uint64 lease_revoke_claim = 12 [(versionpb.etcd_version_field) = "3.8"];
+
+  // lease_primary claims the lessor's primacy for a member: every member's
+  // lessor is primary exactly while the latest applied claim names it.
+  LeasePrimaryRequest lease_primary = 13 [(versionpb.etcd_version_field) = "3.8"];
+
   AuthEnableRequest auth_enable = 1000;
   AuthDisableRequest auth_disable = 1011;
   AuthStatusRequest auth_status = 1013 [(versionpb.etcd_version_field) = "3.5"];
@@ -70,6 +80,13 @@ message InternalRaftRequest {
 }
 
 message EmptyResponse {
+}
+
+// LeasePrimaryRequest claims the lessor's primacy for the member member_id,
+// from the log index of its entry on.
+message LeasePrimaryRequest {
+  option (versionpb.etcd_version_msg) = "3.8";
+  uint64 member_id = 1;
 }
 
 // What is the difference between AuthenticateRequest (defined in rpc.proto) and InternalAuthenticateRequest?

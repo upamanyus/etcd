@@ -446,6 +446,23 @@ func (le *lessor) Renew(id LeaseID) (int64, error) {
 		le.mu.Unlock()
 		return -1, ErrLeaseNotFound
 	}
+	// Re-check expiry too: the lease may have expired since the check above,
+	// and the revoke loop may have found it expired and be revoking it. Only a
+	// refresh moves an expiry, and refreshes happen under le.mu (here, after
+	// this check, and in Promote, under a new lease-primary claim): so a lease
+	// that the revoke loop saw expired is not renewed after it under the same
+	// claim.
+	if l.expired() {
+		le.mu.Unlock()
+		select {
+		case <-l.revokec:
+			return -1, ErrLeaseNotFound
+		case <-demotec:
+			return -1, ErrNotPrimary
+		case <-le.stopC:
+			return -1, ErrNotPrimary
+		}
+	}
 	l.refresh(0)
 	item := &LeaseWithTime{id: l.ID, time: l.expiry}
 	le.leaseExpiredNotifier.RegisterOrUpdate(item)

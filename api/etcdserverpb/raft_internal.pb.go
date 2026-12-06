@@ -89,18 +89,26 @@ func (x *RequestHeader) GetAuthRevision() uint64 {
 // An InternalRaftRequest is the union of all requests which can be
 // sent via raft.
 type InternalRaftRequest struct {
-	state                    protoimpl.MessageState                    `protogen:"open.v1"`
-	Header                   *RequestHeader                            `protobuf:"bytes,100,opt,name=header,proto3" json:"header,omitempty"`
-	ID                       uint64                                    `protobuf:"varint,1,opt,name=ID,proto3" json:"ID,omitempty"`
-	Range                    *RangeRequest                             `protobuf:"bytes,3,opt,name=range,proto3" json:"range,omitempty"`
-	Put                      *PutRequest                               `protobuf:"bytes,4,opt,name=put,proto3" json:"put,omitempty"`
-	DeleteRange              *DeleteRangeRequest                       `protobuf:"bytes,5,opt,name=delete_range,json=deleteRange,proto3" json:"delete_range,omitempty"`
-	Txn                      *TxnRequest                               `protobuf:"bytes,6,opt,name=txn,proto3" json:"txn,omitempty"`
-	Compaction               *CompactionRequest                        `protobuf:"bytes,7,opt,name=compaction,proto3" json:"compaction,omitempty"`
-	LeaseGrant               *LeaseGrantRequest                        `protobuf:"bytes,8,opt,name=lease_grant,json=leaseGrant,proto3" json:"lease_grant,omitempty"`
-	LeaseRevoke              *LeaseRevokeRequest                       `protobuf:"bytes,9,opt,name=lease_revoke,json=leaseRevoke,proto3" json:"lease_revoke,omitempty"`
-	Alarm                    *AlarmRequest                             `protobuf:"bytes,10,opt,name=alarm,proto3" json:"alarm,omitempty"`
-	LeaseCheckpoint          *LeaseCheckpointRequest                   `protobuf:"bytes,11,opt,name=lease_checkpoint,json=leaseCheckpoint,proto3" json:"lease_checkpoint,omitempty"`
+	state           protoimpl.MessageState  `protogen:"open.v1"`
+	Header          *RequestHeader          `protobuf:"bytes,100,opt,name=header,proto3" json:"header,omitempty"`
+	ID              uint64                  `protobuf:"varint,1,opt,name=ID,proto3" json:"ID,omitempty"`
+	Range           *RangeRequest           `protobuf:"bytes,3,opt,name=range,proto3" json:"range,omitempty"`
+	Put             *PutRequest             `protobuf:"bytes,4,opt,name=put,proto3" json:"put,omitempty"`
+	DeleteRange     *DeleteRangeRequest     `protobuf:"bytes,5,opt,name=delete_range,json=deleteRange,proto3" json:"delete_range,omitempty"`
+	Txn             *TxnRequest             `protobuf:"bytes,6,opt,name=txn,proto3" json:"txn,omitempty"`
+	Compaction      *CompactionRequest      `protobuf:"bytes,7,opt,name=compaction,proto3" json:"compaction,omitempty"`
+	LeaseGrant      *LeaseGrantRequest      `protobuf:"bytes,8,opt,name=lease_grant,json=leaseGrant,proto3" json:"lease_grant,omitempty"`
+	LeaseRevoke     *LeaseRevokeRequest     `protobuf:"bytes,9,opt,name=lease_revoke,json=leaseRevoke,proto3" json:"lease_revoke,omitempty"`
+	Alarm           *AlarmRequest           `protobuf:"bytes,10,opt,name=alarm,proto3" json:"alarm,omitempty"`
+	LeaseCheckpoint *LeaseCheckpointRequest `protobuf:"bytes,11,opt,name=lease_checkpoint,json=leaseCheckpoint,proto3" json:"lease_checkpoint,omitempty"`
+	// lease_revoke_claim, if not zero, tags lease_revoke as a revocation of an
+	// expired lease by the lessor primary under the claim lease_revoke_claim
+	// (the log index of its lease_primary entry): it is applied only if that
+	// claim is still the latest applied one, and skipped otherwise.
+	LeaseRevokeClaim uint64 `protobuf:"varint,12,opt,name=lease_revoke_claim,json=leaseRevokeClaim,proto3" json:"lease_revoke_claim,omitempty"`
+	// lease_primary claims the lessor's primacy for a member: every member's
+	// lessor is primary exactly while the latest applied claim names it.
+	LeasePrimary             *LeasePrimaryRequest                      `protobuf:"bytes,13,opt,name=lease_primary,json=leasePrimary,proto3" json:"lease_primary,omitempty"`
 	AuthEnable               *AuthEnableRequest                        `protobuf:"bytes,1000,opt,name=auth_enable,json=authEnable,proto3" json:"auth_enable,omitempty"`
 	AuthDisable              *AuthDisableRequest                       `protobuf:"bytes,1011,opt,name=auth_disable,json=authDisable,proto3" json:"auth_disable,omitempty"`
 	AuthStatus               *AuthStatusRequest                        `protobuf:"bytes,1013,opt,name=auth_status,json=authStatus,proto3" json:"auth_status,omitempty"`
@@ -229,6 +237,20 @@ func (x *InternalRaftRequest) GetAlarm() *AlarmRequest {
 func (x *InternalRaftRequest) GetLeaseCheckpoint() *LeaseCheckpointRequest {
 	if x != nil {
 		return x.LeaseCheckpoint
+	}
+	return nil
+}
+
+func (x *InternalRaftRequest) GetLeaseRevokeClaim() uint64 {
+	if x != nil {
+		return x.LeaseRevokeClaim
+	}
+	return 0
+}
+
+func (x *InternalRaftRequest) GetLeasePrimary() *LeasePrimaryRequest {
+	if x != nil {
+		return x.LeasePrimary
 	}
 	return nil
 }
@@ -416,6 +438,52 @@ func (*EmptyResponse) Descriptor() ([]byte, []int) {
 	return file_raft_internal_proto_rawDescGZIP(), []int{2}
 }
 
+// LeasePrimaryRequest claims the lessor's primacy for the member member_id,
+// from the log index of its entry on.
+type LeasePrimaryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	MemberId      uint64                 `protobuf:"varint,1,opt,name=member_id,json=memberId,proto3" json:"member_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LeasePrimaryRequest) Reset() {
+	*x = LeasePrimaryRequest{}
+	mi := &file_raft_internal_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LeasePrimaryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LeasePrimaryRequest) ProtoMessage() {}
+
+func (x *LeasePrimaryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_raft_internal_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LeasePrimaryRequest.ProtoReflect.Descriptor instead.
+func (*LeasePrimaryRequest) Descriptor() ([]byte, []int) {
+	return file_raft_internal_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *LeasePrimaryRequest) GetMemberId() uint64 {
+	if x != nil {
+		return x.MemberId
+	}
+	return 0
+}
+
 // What is the difference between AuthenticateRequest (defined in rpc.proto) and InternalAuthenticateRequest?
 // InternalAuthenticateRequest has a member that is filled by etcdserver and shouldn't be user-facing.
 // For avoiding misusage the field, we have an internal version of AuthenticateRequest.
@@ -431,7 +499,7 @@ type InternalAuthenticateRequest struct {
 
 func (x *InternalAuthenticateRequest) Reset() {
 	*x = InternalAuthenticateRequest{}
-	mi := &file_raft_internal_proto_msgTypes[3]
+	mi := &file_raft_internal_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -443,7 +511,7 @@ func (x *InternalAuthenticateRequest) String() string {
 func (*InternalAuthenticateRequest) ProtoMessage() {}
 
 func (x *InternalAuthenticateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_internal_proto_msgTypes[3]
+	mi := &file_raft_internal_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -456,7 +524,7 @@ func (x *InternalAuthenticateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InternalAuthenticateRequest.ProtoReflect.Descriptor instead.
 func (*InternalAuthenticateRequest) Descriptor() ([]byte, []int) {
-	return file_raft_internal_proto_rawDescGZIP(), []int{3}
+	return file_raft_internal_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *InternalAuthenticateRequest) GetName() string {
@@ -488,7 +556,7 @@ const file_raft_internal_proto_rawDesc = "" +
 	"\rRequestHeader\x12\x0e\n" +
 	"\x02ID\x18\x01 \x01(\x04R\x02ID\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12,\n" +
-	"\rauth_revision\x18\x03 \x01(\x04B\a\x8a\xb5\x18\x033.1R\fauthRevision:\a\x82\xb5\x18\x033.0\"\x98\x13\n" +
+	"\rauth_revision\x18\x03 \x01(\x04B\a\x8a\xb5\x18\x033.1R\fauthRevision:\a\x82\xb5\x18\x033.0\"\xa0\x14\n" +
 	"\x13InternalRaftRequest\x123\n" +
 	"\x06header\x18d \x01(\v2\x1b.etcdserverpb.RequestHeaderR\x06header\x12\x0e\n" +
 	"\x02ID\x18\x01 \x01(\x04R\x02ID\x120\n" +
@@ -504,7 +572,9 @@ const file_raft_internal_proto_rawDesc = "" +
 	"\flease_revoke\x18\t \x01(\v2 .etcdserverpb.LeaseRevokeRequestR\vleaseRevoke\x120\n" +
 	"\x05alarm\x18\n" +
 	" \x01(\v2\x1a.etcdserverpb.AlarmRequestR\x05alarm\x12X\n" +
-	"\x10lease_checkpoint\x18\v \x01(\v2$.etcdserverpb.LeaseCheckpointRequestB\a\x8a\xb5\x18\x033.4R\x0fleaseCheckpoint\x12A\n" +
+	"\x10lease_checkpoint\x18\v \x01(\v2$.etcdserverpb.LeaseCheckpointRequestB\a\x8a\xb5\x18\x033.4R\x0fleaseCheckpoint\x125\n" +
+	"\x12lease_revoke_claim\x18\f \x01(\x04B\a\x8a\xb5\x18\x033.8R\x10leaseRevokeClaim\x12O\n" +
+	"\rlease_primary\x18\r \x01(\v2!.etcdserverpb.LeasePrimaryRequestB\a\x8a\xb5\x18\x033.8R\fleasePrimary\x12A\n" +
 	"\vauth_enable\x18\xe8\a \x01(\v2\x1f.etcdserverpb.AuthEnableRequestR\n" +
 	"authEnable\x12D\n" +
 	"\fauth_disable\x18\xf3\a \x01(\v2 .etcdserverpb.AuthDisableRequestR\vauthDisable\x12J\n" +
@@ -531,7 +601,9 @@ const file_raft_internal_proto_rawDesc = "" +
 	"\x12downgrade_info_set\x18\x96\n" +
 	" \x01(\v2%.membershippb.DowngradeInfoSetRequestB\a\x8a\xb5\x18\x033.5R\x10downgradeInfoSet\x12i\n" +
 	"\x16downgrade_version_test\x18\xacM \x01(\v2).etcdserverpb.DowngradeVersionTestRequestB\a\x8a\xb5\x18\x033.6R\x14downgradeVersionTest:\a\x82\xb5\x18\x033.0J\x04\b\x02\x10\x03R\x02v2\"\x0f\n" +
-	"\rEmptyResponse\"y\n" +
+	"\rEmptyResponse\";\n" +
+	"\x13LeasePrimaryRequest\x12\x1b\n" +
+	"\tmember_id\x18\x01 \x01(\x04R\bmemberId:\a\x82\xb5\x18\x033.8\"y\n" +
 	"\x1bInternalAuthenticateRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\bpassword\x18\x02 \x01(\tR\bpassword\x12!\n" +
@@ -549,79 +621,81 @@ func file_raft_internal_proto_rawDescGZIP() []byte {
 	return file_raft_internal_proto_rawDescData
 }
 
-var file_raft_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_raft_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_raft_internal_proto_goTypes = []any{
 	(*RequestHeader)(nil),                            // 0: etcdserverpb.RequestHeader
 	(*InternalRaftRequest)(nil),                      // 1: etcdserverpb.InternalRaftRequest
 	(*EmptyResponse)(nil),                            // 2: etcdserverpb.EmptyResponse
-	(*InternalAuthenticateRequest)(nil),              // 3: etcdserverpb.InternalAuthenticateRequest
-	(*RangeRequest)(nil),                             // 4: etcdserverpb.RangeRequest
-	(*PutRequest)(nil),                               // 5: etcdserverpb.PutRequest
-	(*DeleteRangeRequest)(nil),                       // 6: etcdserverpb.DeleteRangeRequest
-	(*TxnRequest)(nil),                               // 7: etcdserverpb.TxnRequest
-	(*CompactionRequest)(nil),                        // 8: etcdserverpb.CompactionRequest
-	(*LeaseGrantRequest)(nil),                        // 9: etcdserverpb.LeaseGrantRequest
-	(*LeaseRevokeRequest)(nil),                       // 10: etcdserverpb.LeaseRevokeRequest
-	(*AlarmRequest)(nil),                             // 11: etcdserverpb.AlarmRequest
-	(*LeaseCheckpointRequest)(nil),                   // 12: etcdserverpb.LeaseCheckpointRequest
-	(*AuthEnableRequest)(nil),                        // 13: etcdserverpb.AuthEnableRequest
-	(*AuthDisableRequest)(nil),                       // 14: etcdserverpb.AuthDisableRequest
-	(*AuthStatusRequest)(nil),                        // 15: etcdserverpb.AuthStatusRequest
-	(*AuthUserAddRequest)(nil),                       // 16: etcdserverpb.AuthUserAddRequest
-	(*AuthUserDeleteRequest)(nil),                    // 17: etcdserverpb.AuthUserDeleteRequest
-	(*AuthUserGetRequest)(nil),                       // 18: etcdserverpb.AuthUserGetRequest
-	(*AuthUserChangePasswordRequest)(nil),            // 19: etcdserverpb.AuthUserChangePasswordRequest
-	(*AuthUserGrantRoleRequest)(nil),                 // 20: etcdserverpb.AuthUserGrantRoleRequest
-	(*AuthUserRevokeRoleRequest)(nil),                // 21: etcdserverpb.AuthUserRevokeRoleRequest
-	(*AuthUserListRequest)(nil),                      // 22: etcdserverpb.AuthUserListRequest
-	(*AuthRoleListRequest)(nil),                      // 23: etcdserverpb.AuthRoleListRequest
-	(*AuthRoleAddRequest)(nil),                       // 24: etcdserverpb.AuthRoleAddRequest
-	(*AuthRoleDeleteRequest)(nil),                    // 25: etcdserverpb.AuthRoleDeleteRequest
-	(*AuthRoleGetRequest)(nil),                       // 26: etcdserverpb.AuthRoleGetRequest
-	(*AuthRoleGrantPermissionRequest)(nil),           // 27: etcdserverpb.AuthRoleGrantPermissionRequest
-	(*AuthRoleRevokePermissionRequest)(nil),          // 28: etcdserverpb.AuthRoleRevokePermissionRequest
-	(*membershippb.ClusterVersionSetRequest)(nil),    // 29: membershippb.ClusterVersionSetRequest
-	(*membershippb.ClusterMemberAttrSetRequest)(nil), // 30: membershippb.ClusterMemberAttrSetRequest
-	(*membershippb.DowngradeInfoSetRequest)(nil),     // 31: membershippb.DowngradeInfoSetRequest
-	(*DowngradeVersionTestRequest)(nil),              // 32: etcdserverpb.DowngradeVersionTestRequest
+	(*LeasePrimaryRequest)(nil),                      // 3: etcdserverpb.LeasePrimaryRequest
+	(*InternalAuthenticateRequest)(nil),              // 4: etcdserverpb.InternalAuthenticateRequest
+	(*RangeRequest)(nil),                             // 5: etcdserverpb.RangeRequest
+	(*PutRequest)(nil),                               // 6: etcdserverpb.PutRequest
+	(*DeleteRangeRequest)(nil),                       // 7: etcdserverpb.DeleteRangeRequest
+	(*TxnRequest)(nil),                               // 8: etcdserverpb.TxnRequest
+	(*CompactionRequest)(nil),                        // 9: etcdserverpb.CompactionRequest
+	(*LeaseGrantRequest)(nil),                        // 10: etcdserverpb.LeaseGrantRequest
+	(*LeaseRevokeRequest)(nil),                       // 11: etcdserverpb.LeaseRevokeRequest
+	(*AlarmRequest)(nil),                             // 12: etcdserverpb.AlarmRequest
+	(*LeaseCheckpointRequest)(nil),                   // 13: etcdserverpb.LeaseCheckpointRequest
+	(*AuthEnableRequest)(nil),                        // 14: etcdserverpb.AuthEnableRequest
+	(*AuthDisableRequest)(nil),                       // 15: etcdserverpb.AuthDisableRequest
+	(*AuthStatusRequest)(nil),                        // 16: etcdserverpb.AuthStatusRequest
+	(*AuthUserAddRequest)(nil),                       // 17: etcdserverpb.AuthUserAddRequest
+	(*AuthUserDeleteRequest)(nil),                    // 18: etcdserverpb.AuthUserDeleteRequest
+	(*AuthUserGetRequest)(nil),                       // 19: etcdserverpb.AuthUserGetRequest
+	(*AuthUserChangePasswordRequest)(nil),            // 20: etcdserverpb.AuthUserChangePasswordRequest
+	(*AuthUserGrantRoleRequest)(nil),                 // 21: etcdserverpb.AuthUserGrantRoleRequest
+	(*AuthUserRevokeRoleRequest)(nil),                // 22: etcdserverpb.AuthUserRevokeRoleRequest
+	(*AuthUserListRequest)(nil),                      // 23: etcdserverpb.AuthUserListRequest
+	(*AuthRoleListRequest)(nil),                      // 24: etcdserverpb.AuthRoleListRequest
+	(*AuthRoleAddRequest)(nil),                       // 25: etcdserverpb.AuthRoleAddRequest
+	(*AuthRoleDeleteRequest)(nil),                    // 26: etcdserverpb.AuthRoleDeleteRequest
+	(*AuthRoleGetRequest)(nil),                       // 27: etcdserverpb.AuthRoleGetRequest
+	(*AuthRoleGrantPermissionRequest)(nil),           // 28: etcdserverpb.AuthRoleGrantPermissionRequest
+	(*AuthRoleRevokePermissionRequest)(nil),          // 29: etcdserverpb.AuthRoleRevokePermissionRequest
+	(*membershippb.ClusterVersionSetRequest)(nil),    // 30: membershippb.ClusterVersionSetRequest
+	(*membershippb.ClusterMemberAttrSetRequest)(nil), // 31: membershippb.ClusterMemberAttrSetRequest
+	(*membershippb.DowngradeInfoSetRequest)(nil),     // 32: membershippb.DowngradeInfoSetRequest
+	(*DowngradeVersionTestRequest)(nil),              // 33: etcdserverpb.DowngradeVersionTestRequest
 }
 var file_raft_internal_proto_depIdxs = []int32{
 	0,  // 0: etcdserverpb.InternalRaftRequest.header:type_name -> etcdserverpb.RequestHeader
-	4,  // 1: etcdserverpb.InternalRaftRequest.range:type_name -> etcdserverpb.RangeRequest
-	5,  // 2: etcdserverpb.InternalRaftRequest.put:type_name -> etcdserverpb.PutRequest
-	6,  // 3: etcdserverpb.InternalRaftRequest.delete_range:type_name -> etcdserverpb.DeleteRangeRequest
-	7,  // 4: etcdserverpb.InternalRaftRequest.txn:type_name -> etcdserverpb.TxnRequest
-	8,  // 5: etcdserverpb.InternalRaftRequest.compaction:type_name -> etcdserverpb.CompactionRequest
-	9,  // 6: etcdserverpb.InternalRaftRequest.lease_grant:type_name -> etcdserverpb.LeaseGrantRequest
-	10, // 7: etcdserverpb.InternalRaftRequest.lease_revoke:type_name -> etcdserverpb.LeaseRevokeRequest
-	11, // 8: etcdserverpb.InternalRaftRequest.alarm:type_name -> etcdserverpb.AlarmRequest
-	12, // 9: etcdserverpb.InternalRaftRequest.lease_checkpoint:type_name -> etcdserverpb.LeaseCheckpointRequest
-	13, // 10: etcdserverpb.InternalRaftRequest.auth_enable:type_name -> etcdserverpb.AuthEnableRequest
-	14, // 11: etcdserverpb.InternalRaftRequest.auth_disable:type_name -> etcdserverpb.AuthDisableRequest
-	15, // 12: etcdserverpb.InternalRaftRequest.auth_status:type_name -> etcdserverpb.AuthStatusRequest
-	3,  // 13: etcdserverpb.InternalRaftRequest.authenticate:type_name -> etcdserverpb.InternalAuthenticateRequest
-	16, // 14: etcdserverpb.InternalRaftRequest.auth_user_add:type_name -> etcdserverpb.AuthUserAddRequest
-	17, // 15: etcdserverpb.InternalRaftRequest.auth_user_delete:type_name -> etcdserverpb.AuthUserDeleteRequest
-	18, // 16: etcdserverpb.InternalRaftRequest.auth_user_get:type_name -> etcdserverpb.AuthUserGetRequest
-	19, // 17: etcdserverpb.InternalRaftRequest.auth_user_change_password:type_name -> etcdserverpb.AuthUserChangePasswordRequest
-	20, // 18: etcdserverpb.InternalRaftRequest.auth_user_grant_role:type_name -> etcdserverpb.AuthUserGrantRoleRequest
-	21, // 19: etcdserverpb.InternalRaftRequest.auth_user_revoke_role:type_name -> etcdserverpb.AuthUserRevokeRoleRequest
-	22, // 20: etcdserverpb.InternalRaftRequest.auth_user_list:type_name -> etcdserverpb.AuthUserListRequest
-	23, // 21: etcdserverpb.InternalRaftRequest.auth_role_list:type_name -> etcdserverpb.AuthRoleListRequest
-	24, // 22: etcdserverpb.InternalRaftRequest.auth_role_add:type_name -> etcdserverpb.AuthRoleAddRequest
-	25, // 23: etcdserverpb.InternalRaftRequest.auth_role_delete:type_name -> etcdserverpb.AuthRoleDeleteRequest
-	26, // 24: etcdserverpb.InternalRaftRequest.auth_role_get:type_name -> etcdserverpb.AuthRoleGetRequest
-	27, // 25: etcdserverpb.InternalRaftRequest.auth_role_grant_permission:type_name -> etcdserverpb.AuthRoleGrantPermissionRequest
-	28, // 26: etcdserverpb.InternalRaftRequest.auth_role_revoke_permission:type_name -> etcdserverpb.AuthRoleRevokePermissionRequest
-	29, // 27: etcdserverpb.InternalRaftRequest.cluster_version_set:type_name -> membershippb.ClusterVersionSetRequest
-	30, // 28: etcdserverpb.InternalRaftRequest.cluster_member_attr_set:type_name -> membershippb.ClusterMemberAttrSetRequest
-	31, // 29: etcdserverpb.InternalRaftRequest.downgrade_info_set:type_name -> membershippb.DowngradeInfoSetRequest
-	32, // 30: etcdserverpb.InternalRaftRequest.downgrade_version_test:type_name -> etcdserverpb.DowngradeVersionTestRequest
-	31, // [31:31] is the sub-list for method output_type
-	31, // [31:31] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	5,  // 1: etcdserverpb.InternalRaftRequest.range:type_name -> etcdserverpb.RangeRequest
+	6,  // 2: etcdserverpb.InternalRaftRequest.put:type_name -> etcdserverpb.PutRequest
+	7,  // 3: etcdserverpb.InternalRaftRequest.delete_range:type_name -> etcdserverpb.DeleteRangeRequest
+	8,  // 4: etcdserverpb.InternalRaftRequest.txn:type_name -> etcdserverpb.TxnRequest
+	9,  // 5: etcdserverpb.InternalRaftRequest.compaction:type_name -> etcdserverpb.CompactionRequest
+	10, // 6: etcdserverpb.InternalRaftRequest.lease_grant:type_name -> etcdserverpb.LeaseGrantRequest
+	11, // 7: etcdserverpb.InternalRaftRequest.lease_revoke:type_name -> etcdserverpb.LeaseRevokeRequest
+	12, // 8: etcdserverpb.InternalRaftRequest.alarm:type_name -> etcdserverpb.AlarmRequest
+	13, // 9: etcdserverpb.InternalRaftRequest.lease_checkpoint:type_name -> etcdserverpb.LeaseCheckpointRequest
+	3,  // 10: etcdserverpb.InternalRaftRequest.lease_primary:type_name -> etcdserverpb.LeasePrimaryRequest
+	14, // 11: etcdserverpb.InternalRaftRequest.auth_enable:type_name -> etcdserverpb.AuthEnableRequest
+	15, // 12: etcdserverpb.InternalRaftRequest.auth_disable:type_name -> etcdserverpb.AuthDisableRequest
+	16, // 13: etcdserverpb.InternalRaftRequest.auth_status:type_name -> etcdserverpb.AuthStatusRequest
+	4,  // 14: etcdserverpb.InternalRaftRequest.authenticate:type_name -> etcdserverpb.InternalAuthenticateRequest
+	17, // 15: etcdserverpb.InternalRaftRequest.auth_user_add:type_name -> etcdserverpb.AuthUserAddRequest
+	18, // 16: etcdserverpb.InternalRaftRequest.auth_user_delete:type_name -> etcdserverpb.AuthUserDeleteRequest
+	19, // 17: etcdserverpb.InternalRaftRequest.auth_user_get:type_name -> etcdserverpb.AuthUserGetRequest
+	20, // 18: etcdserverpb.InternalRaftRequest.auth_user_change_password:type_name -> etcdserverpb.AuthUserChangePasswordRequest
+	21, // 19: etcdserverpb.InternalRaftRequest.auth_user_grant_role:type_name -> etcdserverpb.AuthUserGrantRoleRequest
+	22, // 20: etcdserverpb.InternalRaftRequest.auth_user_revoke_role:type_name -> etcdserverpb.AuthUserRevokeRoleRequest
+	23, // 21: etcdserverpb.InternalRaftRequest.auth_user_list:type_name -> etcdserverpb.AuthUserListRequest
+	24, // 22: etcdserverpb.InternalRaftRequest.auth_role_list:type_name -> etcdserverpb.AuthRoleListRequest
+	25, // 23: etcdserverpb.InternalRaftRequest.auth_role_add:type_name -> etcdserverpb.AuthRoleAddRequest
+	26, // 24: etcdserverpb.InternalRaftRequest.auth_role_delete:type_name -> etcdserverpb.AuthRoleDeleteRequest
+	27, // 25: etcdserverpb.InternalRaftRequest.auth_role_get:type_name -> etcdserverpb.AuthRoleGetRequest
+	28, // 26: etcdserverpb.InternalRaftRequest.auth_role_grant_permission:type_name -> etcdserverpb.AuthRoleGrantPermissionRequest
+	29, // 27: etcdserverpb.InternalRaftRequest.auth_role_revoke_permission:type_name -> etcdserverpb.AuthRoleRevokePermissionRequest
+	30, // 28: etcdserverpb.InternalRaftRequest.cluster_version_set:type_name -> membershippb.ClusterVersionSetRequest
+	31, // 29: etcdserverpb.InternalRaftRequest.cluster_member_attr_set:type_name -> membershippb.ClusterMemberAttrSetRequest
+	32, // 30: etcdserverpb.InternalRaftRequest.downgrade_info_set:type_name -> membershippb.DowngradeInfoSetRequest
+	33, // 31: etcdserverpb.InternalRaftRequest.downgrade_version_test:type_name -> etcdserverpb.DowngradeVersionTestRequest
+	32, // [32:32] is the sub-list for method output_type
+	32, // [32:32] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_raft_internal_proto_init() }
@@ -636,7 +710,7 @@ func file_raft_internal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_raft_internal_proto_rawDesc), len(file_raft_internal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

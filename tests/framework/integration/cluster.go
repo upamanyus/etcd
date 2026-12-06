@@ -667,6 +667,10 @@ func MustNewMember(t testutil.TB, mcfg MemberConfig) *Member {
 	m.ElectionTicks = ElectionTicks
 	m.InitialElectionTickAdvance = true
 	m.TickMs = uint(framecfg.TickDuration / time.Millisecond)
+	// The lessor's handover slack at the scale of this harness's election
+	// timeout, as when the promotion was given the election timeout: the
+	// tests' timing expectations assume it.
+	m.LeasePromoteExtension = time.Duration(ElectionTicks) * framecfg.TickDuration
 	m.PreVote = true
 	m.QuotaBackendBytes = mcfg.QuotaBackendBytes
 	m.BackendBatchInterval = mcfg.BackendBatchInterval
@@ -945,6 +949,7 @@ func (m *Member) Clone(t testutil.TB) *Member {
 	}
 	mm.InitialClusterToken = m.InitialClusterToken
 	mm.ElectionTicks = m.ElectionTicks
+	mm.LeasePromoteExtension = m.LeasePromoteExtension
 	mm.PeerTLSInfo = m.PeerTLSInfo
 	mm.ClientTLSInfo = m.ClientTLSInfo
 	mm.Logger, mm.LogObserver = memberLogger(t, mm.Name+"c")

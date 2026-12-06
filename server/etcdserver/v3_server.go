@@ -526,7 +526,7 @@ func (s *EtcdServer) LeaseRenew(ctx context.Context, id lease.LeaseID) (int64, e
 			return 0, err
 		}
 
-		ttl, err := s.lessor.Renew(id)
+		ttl, err := s.leaseRenewAsPrimary(ctx, id)
 		if err == nil { // already requested to primary lessor(leader)
 			return ttl, nil
 		}
@@ -636,37 +636,7 @@ func (s *EtcdServer) checkLeaseTimeToLive(ctx context.Context, leaseID lease.Lea
 
 func (s *EtcdServer) leaseTimeToLive(ctx context.Context, r *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error) {
 	if s.isLeader() {
-		if err := s.waitAppliedIndex(); err != nil {
-			return nil, err
-		}
-
-		// gofail: var beforeLookupWhenLeaseTimeToLive struct{}
-
-		// primary; timetolive directly from leader
-		le := s.lessor.Lookup(lease.LeaseID(r.ID))
-		if le == nil {
-			return nil, lease.ErrLeaseNotFound
-		}
-		// TODO: fill out ResponseHeader
-		resp := &pb.LeaseTimeToLiveResponse{Header: &pb.ResponseHeader{}, ID: r.ID, TTL: int64(le.Remaining().Seconds()), GrantedTTL: le.TTL()}
-		if r.Keys {
-			ks := le.Keys()
-			kbs := make([][]byte, len(ks))
-			for i := range ks {
-				kbs[i] = []byte(ks[i])
-			}
-			resp.Keys = kbs
-		}
-
-		// The leasor could be demoted if leader changed during lookup.
-		// We should return error to force retry instead of returning
-		// incorrect remaining TTL.
-		if le.Demoted() {
-			// NOTE: lease.ErrNotPrimary is not retryable error for
-			// client. Instead, uses ErrLeaderChanged.
-			return nil, errors.ErrLeaderChanged
-		}
-		return resp, nil
+		return s.leaseTimeToLiveAsPrimary(ctx, r)
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, s.Cfg.ReqTimeout())

@@ -94,6 +94,10 @@ var (
 	// MetaConsistentIndexRaftTermName holds the consistent index it was saved with and this
 	// member's raft term when it applied the entry at that index (16 bytes, both big-endian).
 	MetaConsistentIndexRaftTermName = []byte("consistentIndexRaftTerm")
+	// MetaLeasePrimaryClaimName holds the latest applied lease-primary claim:
+	// the log index of its entry and the member it names (16 bytes, both
+	// big-endian).
+	MetaLeasePrimaryClaimName = []byte("leasePrimaryClaim")
 	// Before adding new meta key please update server/etcdserver/version
 )
 
@@ -103,9 +107,11 @@ func DefaultIgnores(bucket, key []byte) bool {
 	// is not controllable by the user.
 	// storage version might change after wal snapshot and is not controller by user.
 	// The raft term saved with the consistent index is this member's own.
+	// The lease-primary claim moves with the applied index, not the revision.
 	return bytes.Equal(bucket, Meta.Name()) &&
 		(bytes.Equal(key, MetaTermKeyName) || bytes.Equal(key, MetaConsistentIndexKeyName) ||
-			bytes.Equal(key, MetaStorageVersionName) || bytes.Equal(key, MetaConsistentIndexRaftTermName))
+			bytes.Equal(key, MetaStorageVersionName) || bytes.Equal(key, MetaConsistentIndexRaftTermName) ||
+			bytes.Equal(key, MetaLeasePrimaryClaimName))
 }
 
 func BackendMemberKey(id types.ID) []byte {

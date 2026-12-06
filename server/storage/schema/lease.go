@@ -84,3 +84,30 @@ func bytesToLeaseID(bytes []byte) int64 {
 	}
 	return int64(binary.BigEndian.Uint64(bytes))
 }
+
+// UnsafeReadLeasePrimaryClaim loads the latest applied lease-primary claim:
+// the log index of its entry and the member it names. ok is false if no claim
+// was applied.
+func UnsafeReadLeasePrimaryClaim(tx backend.UnsafeReader) (index uint64, member uint64, ok bool) {
+	_, vs := tx.UnsafeRange(Meta, MetaLeasePrimaryClaimName, nil, 0)
+	if len(vs) == 0 || len(vs[0]) != 16 {
+		return 0, 0, false
+	}
+	return binary.BigEndian.Uint64(vs[0][:8]), binary.BigEndian.Uint64(vs[0][8:]), true
+}
+
+// ReadLeasePrimaryClaim is UnsafeReadLeasePrimaryClaim holding the read lock.
+func ReadLeasePrimaryClaim(tx backend.ReadTx) (index uint64, member uint64, ok bool) {
+	tx.RLock()
+	defer tx.RUnlock()
+	return UnsafeReadLeasePrimaryClaim(tx)
+}
+
+// UnsafeUpdateLeasePrimaryClaim saves the lease-primary claim of the entry at
+// index, naming member, as the latest applied one.
+func UnsafeUpdateLeasePrimaryClaim(tx backend.UnsafeReadWriter, index uint64, member uint64) {
+	bs := make([]byte, 16)
+	binary.BigEndian.PutUint64(bs[:8], index)
+	binary.BigEndian.PutUint64(bs[8:], member)
+	tx.UnsafePut(Meta, MetaLeasePrimaryClaimName, bs)
+}

@@ -17,6 +17,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"math/bits"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -161,6 +162,17 @@ type ServerConfig struct {
 
 	// LeaseCheckpointInterval time.Duration is the wait duration between lease checkpoints.
 	LeaseCheckpointInterval time.Duration
+
+	// LeasePromoteExtension is D, the lessor's handover slack: when a member's
+	// lessor becomes primary (it applies its own lease-primary claim), every
+	// lease's expiry is set to D plus its TTL from then (lessor.Promote). It is
+	// NOT logically the election timeout, and lease safety depends on no raft
+	// timeout: D must cover the window LeaseLocalAckWindow (δ) in which the
+	// previous primary may still acknowledge renewals, on clocks that drift by
+	// up to ρ = LeaseClockDriftPPM, that is D ≥ δ·(1+ρ)/(1−ρ), which
+	// LeaseLocalAckWindow guarantees by deriving δ from D. Zero means
+	// DefaultLeasePromoteExtension.
+	LeasePromoteExtension time.Duration
 
 	EnableGRPCGateway bool
 
@@ -317,6 +329,43 @@ func (c *ServerConfig) ReqTimeout() time.Duration {
 	// 5s for queue waiting, computation and disk IO delay
 	// + 2 * election timeout for possible leader election
 	return 5*time.Second + 2*time.Duration(c.ElectionTicks*int(c.TickMs))*time.Millisecond
+}
+
+// DefaultLeasePromoteExtension is LeasePromoteExtension's default: 1s, the
+// value of etcd's default election timeout, which lessor.Promote used to be
+// given. It is a separate constant: the lessor's handover slack, not an
+// election timeout.
+const DefaultLeasePromoteExtension = time.Second
+
+// LeaseClockDriftPPM is ρ in parts per million: how far, faster or slower, a
+// member's monotonic clock may run from real time, within one boot of the
+// machine. 100000 ppm is 10%. It must equal the lease proof's rho and the
+// lease-timing workload's rhoPpm.
+const LeaseClockDriftPPM = 100000
+
+// LeasePromoteExtensionOrDefault is D: LeasePromoteExtension, or
+// DefaultLeasePromoteExtension if it is zero.
+func (c *ServerConfig) LeasePromoteExtensionOrDefault() time.Duration {
+	if c.LeasePromoteExtension > 0 {
+		return c.LeasePromoteExtension
+	}
+	return DefaultLeasePromoteExtension
+}
+
+// LeaseLocalAckWindow is δ, how long after a confirmation of its lease-primary
+// claim (read at c, before a linearizable read that then finds the claim still
+// the latest applied one) a primary may acknowledge a renewal or answer a
+// found TimeToLive: δ = D·(1−ρ)/(1+ρ), with D = LeasePromoteExtensionOrDefault
+// and ρ = LeaseClockDriftPPM/1e6, in integer nanoseconds rounded down. A
+// renewal acknowledged at local time c+δ is at most c+D/(1+ρ) in real time,
+// and the next primary's claim commits after c, so its promotion (D plus the
+// TTL on its own clock, at least (D+TTL)/(1+ρ) in real time) covers it.
+func (c *ServerConfig) LeaseLocalAckWindow() time.Duration {
+	// floor(D·(1e6−ppm)/(1e6+ppm)) without overflow: the 128-bit product's high
+	// word is below the divisor, since 1e6−ppm < 1e6+ppm.
+	hi, lo := bits.Mul64(uint64(c.LeasePromoteExtensionOrDefault()), 1000000-LeaseClockDriftPPM)
+	q, _ := bits.Div64(hi, lo, 1000000+LeaseClockDriftPPM)
+	return time.Duration(q)
 }
 
 func (c *ServerConfig) ElectionTimeout() time.Duration {

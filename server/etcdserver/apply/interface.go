@@ -98,6 +98,18 @@ type ApplierOptions struct {
 	Backend                      backend.Backend
 	QuotaBackendBytesCfg         int64
 	WarningApplyDuration         time.Duration
+	LeasePrimary                 LeasePrimaryApplier
+}
+
+// LeasePrimaryApplier keeps the latest applied lease-primary claim, which
+// every member computes from the applied entries alone: a claim is the log
+// index of its LeasePrimary entry.
+type LeasePrimaryApplier interface {
+	// ApplyLeasePrimary applies the claim, made by the entry being applied, of
+	// the lessor's primacy for member.
+	ApplyLeasePrimary(member uint64)
+	// LeaseClaimCurrent reports whether claim is the latest applied claim.
+	LeaseClaimCurrent(claim uint64) bool
 }
 
 type SnapshotServer interface {

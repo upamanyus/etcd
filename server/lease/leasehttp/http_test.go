@@ -15,6 +15,7 @@
 package leasehttp
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,6 +23,7 @@ import (
 
 	"go.uber.org/zap/zaptest"
 
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/server/v3/lease"
 	betesting "go.etcd.io/etcd/server/v3/storage/backend/testing"
 )
@@ -38,7 +40,7 @@ func TestRenewHTTP(t *testing.T) {
 		t.Fatalf("failed to create lease: %v", err)
 	}
 
-	ts := httptest.NewServer(NewHandler(le, waitReady))
+	ts := httptest.NewServer(newLessorHandler(le, waitReady))
 	defer ts.Close()
 
 	ttl, err := RenewHTTP(t.Context(), l.ID, ts.URL+LeasePrefix, http.DefaultTransport)
@@ -62,7 +64,7 @@ func TestTimeToLiveHTTP(t *testing.T) {
 		t.Fatalf("failed to create lease: %v", err)
 	}
 
-	ts := httptest.NewServer(NewHandler(le, waitReady))
+	ts := httptest.NewServer(newLessorHandler(le, waitReady))
 	defer ts.Close()
 
 	resp, err := TimeToLiveHTTP(t.Context(), l.ID, true, ts.URL+LeaseInternalPrefix, http.DefaultTransport)
@@ -103,7 +105,7 @@ func testApplyTimeout(t *testing.T, f func(*lease.Lease, string) error) {
 		t.Fatalf("failed to create lease: %v", err)
 	}
 
-	ts := httptest.NewServer(NewHandler(le, waitNotReady))
+	ts := httptest.NewServer(newLessorHandler(le, waitNotReady))
 	defer ts.Close()
 	err = f(l, ts.URL)
 	if err == nil {
@@ -112,6 +114,20 @@ func testApplyTimeout(t *testing.T, f func(*lease.Lease, string) error) {
 	if err.Error() != ErrLeaseHTTPTimeout.Error() {
 		t.Fatalf("expected (%v), got (%v)", ErrLeaseHTTPTimeout.Error(), err.Error())
 	}
+}
+
+// newLessorHandler is the handler over the lessor le, answering from it directly
+// (the server answers as the leader, after confirming its leadership).
+func newLessorHandler(le lease.Lessor, waitch func() <-chan struct{}) http.Handler {
+	renew := func(_ context.Context, id lease.LeaseID) (int64, error) { return le.Renew(id) }
+	timeToLive := func(_ context.Context, r *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error) {
+		l := le.Lookup(lease.LeaseID(r.ID))
+		if l == nil {
+			return nil, lease.ErrLeaseNotFound
+		}
+		return &pb.LeaseTimeToLiveResponse{Header: &pb.ResponseHeader{}, ID: r.ID, TTL: int64(l.Remaining().Seconds()), GrantedTTL: l.TTL()}, nil
+	}
+	return NewHandler(waitch, renew, timeToLive)
 }
 
 func waitReady() <-chan struct{} {

@@ -45,14 +45,19 @@ var (
 // server/etcdserver/api/rafthttp/http.go for consistency.
 const maxLeaseHTTPRequestSize = 64 * 1024
 
-// NewHandler returns an http Handler for lease renewals
-func NewHandler(l lease.Lessor, waitch func() <-chan struct{}) http.Handler {
-	return &leaseHandler{l, waitch}
+// NewHandler returns an http Handler for the lease renewals and TimeToLive
+// requests that other members forward to the leader. Once waitch is ready it
+// serves them by renew and timeToLive, which answer as the leader (or fail).
+func NewHandler(waitch func() <-chan struct{},
+	renew func(context.Context, lease.LeaseID) (int64, error),
+	timeToLive func(context.Context, *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error)) http.Handler {
+	return &leaseHandler{waitch, renew, timeToLive}
 }
 
 type leaseHandler struct {
-	l      lease.Lessor
-	waitch func() <-chan struct{}
+	waitch     func() <-chan struct{}
+	renew      func(context.Context, lease.LeaseID) (int64, error)
+	timeToLive func(context.Context, *pb.LeaseTimeToLiveRequest) (*pb.LeaseTimeToLiveResponse, error)
 }
 
 func (h *leaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +92,7 @@ func (h *leaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// gofail: var beforeServeHTTPLeaseRenew struct{}
-		ttl, rerr := h.l.Renew(lease.LeaseID(lreq.ID))
+		ttl, rerr := h.renew(r.Context(), lease.LeaseID(lreq.ID))
 		if rerr != nil {
 			if errors.Is(rerr, lease.ErrLeaseNotFound) {
 				http.Error(w, rerr.Error(), http.StatusNotFound)
@@ -120,36 +125,19 @@ func (h *leaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// gofail: var beforeLookupWhenForwardLeaseTimeToLive struct{}
 
-		l := h.l.Lookup(lease.LeaseID(lreq.LeaseTimeToLiveRequest.ID))
-		if l == nil {
-			http.Error(w, lease.ErrLeaseNotFound.Error(), http.StatusNotFound)
-			return
-		}
-		// TODO: fill out ResponseHeader
-		resp := &leasepb.LeaseInternalResponse{
-			LeaseTimeToLiveResponse: &pb.LeaseTimeToLiveResponse{
-				Header:     &pb.ResponseHeader{},
-				ID:         lreq.LeaseTimeToLiveRequest.ID,
-				TTL:        int64(l.Remaining().Seconds()),
-				GrantedTTL: l.TTL(),
-			},
-		}
-		if lreq.LeaseTimeToLiveRequest.Keys {
-			ks := l.Keys()
-			kbs := make([][]byte, len(ks))
-			for i := range ks {
-				kbs[i] = []byte(ks[i])
+		ttlResp, terr := h.timeToLive(r.Context(), &pb.LeaseTimeToLiveRequest{
+			ID:   lreq.LeaseTimeToLiveRequest.ID,
+			Keys: lreq.LeaseTimeToLiveRequest.Keys,
+		})
+		if terr != nil {
+			if errors.Is(terr, lease.ErrLeaseNotFound) {
+				http.Error(w, terr.Error(), http.StatusNotFound)
+				return
 			}
-			resp.LeaseTimeToLiveResponse.Keys = kbs
-		}
-
-		// The leasor could be demoted if leader changed during lookup.
-		// We should return error to force retry instead of returning
-		// incorrect remaining TTL.
-		if l.Demoted() {
-			http.Error(w, lease.ErrNotPrimary.Error(), http.StatusInternalServerError)
+			http.Error(w, terr.Error(), http.StatusInternalServerError)
 			return
 		}
+		resp := &leasepb.LeaseInternalResponse{LeaseTimeToLiveResponse: ttlResp}
 
 		v, err = proto.Marshal(resp)
 		if err != nil {
