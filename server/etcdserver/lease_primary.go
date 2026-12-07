@@ -181,7 +181,7 @@ func (s *EtcdServer) claimLeasePrimary() {
 
 // confirmLeaseClaim confirms the claim claim (leaseConfirmation).
 func (s *EtcdServer) confirmLeaseClaim(claim uint64) {
-	c, err := s.leaseFreshRead(s.ctx)
+	c, err := s.leaseFreshRead()
 	if err != nil || !s.LeaseClaimCurrent(claim) || s.leaseClaimMine.Load() != claim {
 		return
 	}
@@ -192,10 +192,15 @@ func (s *EtcdServer) confirmLeaseClaim(claim uint64) {
 }
 
 // leaseFreshRead reads the clock, then makes a linearizable read (whose
-// ReadIndex request is sent after the call), and returns the reading.
-func (s *EtcdServer) leaseFreshRead(ctx context.Context) (time.Time, error) {
+// ReadIndex request is sent after the call), and returns the reading. The read
+// runs at the server's context s.ctx, never at a caller's: its error is never
+// passed on (every caller answers ErrNotPrimary, ErrLeaderChanged or nothing),
+// and ReqTimeout and the server's stop bound it. So a client that cancels during
+// a renewal's or a TimeToLive's not-found re-check no longer cuts that read
+// short (the goroutine waits at most ReqTimeout); the answer is the same.
+func (s *EtcdServer) leaseFreshRead() (time.Time, error) {
 	c := time.Now()
-	cctx, cancel := context.WithTimeout(ctx, s.Cfg.ReqTimeout())
+	cctx, cancel := context.WithTimeout(s.ctx, s.Cfg.ReqTimeout())
 	defer cancel()
 	return c, s.read.LinearizableReadNotify(cctx)
 }
@@ -242,7 +247,7 @@ func (s *EtcdServer) leaseRenewAsPrimary(ctx context.Context, id lease.LeaseID) 
 	}
 	ttl, err := s.lessor.Renew(id)
 	if errorspkg.Is(err, lease.ErrLeaseNotFound) {
-		if _, rerr := s.leaseFreshRead(ctx); rerr != nil {
+		if _, rerr := s.leaseFreshRead(); rerr != nil {
 			return -1, lease.ErrNotPrimary
 		}
 		ttl, err = s.lessor.Renew(id)
@@ -254,6 +259,19 @@ func (s *EtcdServer) leaseRenewAsPrimary(ctx context.Context, id lease.LeaseID) 
 		return -1, lease.ErrNotPrimary
 	}
 	return ttl, nil
+}
+
+// leaseTTLKeysMaxBytes bounds the keys a time-to-live answer lists (their total length plus 16 bytes
+// each): far above what gRPC sends (its default send limit is math.MaxInt32) and far below
+// proto.Marshal's allocation limit (2^48 bytes on 64-bit), which leasehttp's answer goes through.
+const leaseTTLKeysMaxBytes = 1 << 40
+
+// leaseTTLKeyFits reports whether a key of length l still fits in a time-to-live
+// answer whose keys so far count n bytes (their lengths plus 16 bytes each, n at
+// most leaseTTLKeysMaxBytes): whether n+l+16 is at most leaseTTLKeysMaxBytes,
+// computed without overflow.
+func leaseTTLKeyFits(n, l int) bool {
+	return l <= leaseTTLKeysMaxBytes-16-n
 }
 
 // leaseTimeToLiveAsPrimary answers r from this member's lessor, for a client
@@ -271,7 +289,7 @@ func (s *EtcdServer) leaseTimeToLiveAsPrimary(ctx context.Context, r *pb.LeaseTi
 
 	le := s.lessor.Lookup(lease.LeaseID(r.ID))
 	if le == nil {
-		if _, err := s.leaseFreshRead(ctx); err != nil {
+		if _, err := s.leaseFreshRead(); err != nil {
 			return nil, errors.ErrLeaderChanged
 		}
 		if le = s.lessor.Lookup(lease.LeaseID(r.ID)); le == nil {
@@ -283,7 +301,12 @@ func (s *EtcdServer) leaseTimeToLiveAsPrimary(ctx context.Context, r *pb.LeaseTi
 	if r.Keys {
 		ks := le.Keys()
 		kbs := make([][]byte, len(ks))
+		n := 0
 		for i := range ks {
+			if !leaseTTLKeyFits(n, len(ks[i])) {
+				return nil, errors.ErrRequestTooLarge
+			}
+			n += len(ks[i]) + 16
 			kbs[i] = []byte(ks[i])
 		}
 		resp.Keys = kbs
