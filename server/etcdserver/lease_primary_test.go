@@ -76,9 +76,9 @@ func TestLeasePrimaryNoDoublePromotion(t *testing.T) {
 	}
 	log := []entry{
 		{1, 1, 0}, // the old leader's empty entry: both believe they lead
-		{2, 1, 1}, // claim 2 for member 1
+		{2, 1, 1}, // claim 1 for member 1
 		{3, 2, 0}, // the next leader's empty entry, applied late by both
-		{4, 2, 2}, // claim 4 for member 2
+		{4, 2, 2}, // claim 2 for member 2
 		{5, 2, 0},
 	}
 	for _, e := range log {
@@ -106,5 +106,41 @@ func TestLeasePrimaryNoDoublePromotion(t *testing.T) {
 		require.Equal(t, a.leaseClaimLatest.Load(), b.leaseClaimLatest.Load(), "the latest claim is the same on every member")
 	}
 	require.Equal(t, uint64(0), a.leaseClaimMine.Load())
-	require.Equal(t, uint64(4), b.leaseClaimMine.Load())
+	require.Equal(t, uint64(2), b.leaseClaimMine.Load())
+}
+
+// TestLeaseClaimNumberIgnoresEmptyEntries: a claim is numbered by the
+// LeasePrimary entries applied, not by raft's indices, so two members whose
+// logs hold the same requests with empty entries at different places agree on
+// every claim; the number survives a reload of the backend (a restart) and the
+// next claim continues from it.
+func TestLeaseClaimNumberIgnoresEmptyEntries(t *testing.T) {
+	a := newLeasePrimaryTestServer(t, 1)
+	b := newLeasePrimaryTestServer(t, 2)
+	type entry struct {
+		index, term uint64
+		claim       uint64 // member named by a LeasePrimary entry, 0 for an empty entry
+	}
+	apply := func(s *EtcdServer, log []entry) {
+		for _, e := range log {
+			s.consistIndex.SetConsistentApplyingIndex(e.index, e.term)
+			if e.claim == 0 {
+				s.applyEntryNormal(&raftpb.Entry{Index: &e.index, Term: &e.term}, membership.ApplyBoth)
+			} else {
+				s.ApplyLeasePrimary(e.claim)
+			}
+		}
+	}
+	apply(a, []entry{{1, 1, 0}, {2, 1, 1}, {3, 2, 0}, {4, 2, 2}})
+	apply(b, []entry{{1, 1, 0}, {2, 2, 0}, {3, 2, 1}, {4, 3, 0}, {5, 3, 2}})
+	require.Equal(t, uint64(2), a.leaseClaimLatest.Load().number)
+	require.Equal(t, *a.leaseClaimLatest.Load(), *b.leaseClaimLatest.Load())
+	require.True(t, a.LeaseClaimCurrent(2))
+	require.False(t, a.LeaseClaimCurrent(4), "a raft index is not a claim")
+	b.loadLeaseClaim(b.be)
+	require.Equal(t, uint64(2), b.leaseClaimLatest.Load().number)
+	require.Equal(t, uint64(2), b.leaseClaimMine.Load(), "the reloaded claim is still member 2's")
+	apply(b, []entry{{6, 3, 1}})
+	require.Equal(t, uint64(3), b.leaseClaimLatest.Load().number)
+	require.Equal(t, uint64(0), b.leaseClaimMine.Load())
 }

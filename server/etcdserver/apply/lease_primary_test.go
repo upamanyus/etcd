@@ -33,15 +33,14 @@ import (
 	"go.etcd.io/etcd/server/v3/storage/schema"
 )
 
-// testLeasePrimary keeps the latest applied claim, the index of the entry
-// being applied when a LeasePrimary entry is applied, as the server does.
+// testLeasePrimary keeps the latest applied claim, numbered by the
+// LeasePrimary entries applied (the first is 1), as the server does.
 type testLeasePrimary struct {
-	ci     cindex.ConsistentIndexer
 	latest uint64
 }
 
 func (p *testLeasePrimary) ApplyLeasePrimary(uint64) {
-	p.latest, _ = p.ci.ConsistentApplyingIndex()
+	p.latest++
 }
 
 func (p *testLeasePrimary) LeaseClaimCurrent(claim uint64) bool {
@@ -85,7 +84,7 @@ func newLeaseMember(t *testing.T) *leaseMember {
 		Backend:              be,
 		QuotaBackendBytesCfg: 16 * 1024 * 1024,
 		WarningApplyDuration: time.Hour,
-		LeasePrimary:         &testLeasePrimary{ci: ci},
+		LeasePrimary:         &testLeasePrimary{},
 	})
 	return &leaseMember{ua: ua, ci: ci, lessor: lessor}
 }
@@ -98,10 +97,10 @@ func TestLeaseRevokeStaleClaimSkipped(t *testing.T) {
 		{LeaseGrant: &pb.LeaseGrantRequest{ID: 1, TTL: 10}},               // 1
 		{LeaseGrant: &pb.LeaseGrantRequest{ID: 2, TTL: 10}},               // 2
 		{LeaseGrant: &pb.LeaseGrantRequest{ID: 3, TTL: 10}},               // 3
-		{LeasePrimary: &pb.LeasePrimaryRequest{MemberId: 1}},              // 4: claim 4
-		{LeasePrimary: &pb.LeasePrimaryRequest{MemberId: 2}},              // 5: claim 5
-		{LeaseRevoke: &pb.LeaseRevokeRequest{ID: 1}, LeaseRevokeClaim: 4}, // 6: stale
-		{LeaseRevoke: &pb.LeaseRevokeRequest{ID: 2}, LeaseRevokeClaim: 5}, // 7: current
+		{LeasePrimary: &pb.LeasePrimaryRequest{MemberId: 1}},              // 4: claim 1
+		{LeasePrimary: &pb.LeasePrimaryRequest{MemberId: 2}},              // 5: claim 2
+		{LeaseRevoke: &pb.LeaseRevokeRequest{ID: 1}, LeaseRevokeClaim: 1}, // 6: stale
+		{LeaseRevoke: &pb.LeaseRevokeRequest{ID: 2}, LeaseRevokeClaim: 2}, // 7: current
 		{LeaseRevoke: &pb.LeaseRevokeRequest{ID: 3}},                      // 8: untagged
 	}
 	for _, m := range []*leaseMember{newLeaseMember(t), newLeaseMember(t), newLeaseMember(t)} {

@@ -95,8 +95,8 @@ var (
 	// member's raft term when it applied the entry at that index (16 bytes, both big-endian).
 	MetaConsistentIndexRaftTermName = []byte("consistentIndexRaftTerm")
 	// MetaLeasePrimaryClaimName holds the latest applied lease-primary claim:
-	// the log index of its entry and the member it names (16 bytes, both
-	// big-endian).
+	// its number (the count of LeasePrimary entries applied) and the member it
+	// names (16 bytes, both big-endian).
 	MetaLeasePrimaryClaimName = []byte("leasePrimaryClaim")
 	// Before adding new meta key please update server/etcdserver/version
 )

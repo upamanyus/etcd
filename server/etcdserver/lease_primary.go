@@ -54,10 +54,12 @@ import (
 	"go.etcd.io/etcd/server/v3/storage/schema"
 )
 
-// leaseClaim is a lease-primary claim: the log index of its LeasePrimary entry,
-// and the member it names.
+// leaseClaim is a lease-primary claim: its number, the count of LeasePrimary
+// entries applied up to and including its own (so the first claim is 1), and the
+// member it names. The number is a function of the log's requests alone, not of
+// raft's indices, which empty entries shift.
 type leaseClaim struct {
-	index  uint64
+	number uint64
 	member uint64
 }
 
@@ -75,14 +77,15 @@ type leaseConfirmation struct {
 // lessor's primacy for member (apply.LeasePrimaryApplier). It runs in the apply
 // loop, on every member, for the entries above the consistent index.
 func (s *EtcdServer) ApplyLeasePrimary(member uint64) {
-	index, _ := s.consistIndex.ConsistentApplyingIndex()
 	tx := s.Backend().BatchTx()
 	tx.LockInsideApply()
-	schema.UnsafeUpdateLeasePrimaryClaim(tx, index, member)
+	prev, _, _ := schema.UnsafeReadLeasePrimaryClaim(tx)
+	number := prev + 1
+	schema.UnsafeUpdateLeasePrimaryClaim(tx, number, member)
 	tx.Unlock()
-	s.leaseClaimLatest.Store(&leaseClaim{index: index, member: member})
+	s.leaseClaimLatest.Store(&leaseClaim{number: number, member: member})
 	if member == uint64(s.MemberID()) {
-		s.leasePromote(index)
+		s.leasePromote(number)
 	} else {
 		s.leaseDemote()
 	}
@@ -92,29 +95,29 @@ func (s *EtcdServer) ApplyLeasePrimary(member uint64) {
 // (apply.LeasePrimaryApplier).
 func (s *EtcdServer) LeaseClaimCurrent(claim uint64) bool {
 	c := s.leaseClaimLatest.Load()
-	return c != nil && c.index == claim
+	return c != nil && c.number == claim
 }
 
 // loadLeaseClaim sets the latest applied claim from the backend be (at boot,
 // and after a snapshot replaces the backend), and demotes the lessor unless
 // that claim is the one that promoted it.
 func (s *EtcdServer) loadLeaseClaim(be backend.Backend) {
-	index, member, ok := schema.ReadLeasePrimaryClaim(be.ReadTx())
+	number, member, ok := schema.ReadLeasePrimaryClaim(be.ReadTx())
 	if ok {
-		s.leaseClaimLatest.Store(&leaseClaim{index: index, member: member})
+		s.leaseClaimLatest.Store(&leaseClaim{number: number, member: member})
 	} else {
 		s.leaseClaimLatest.Store(nil)
 	}
-	if mine := s.leaseClaimMine.Load(); mine != 0 && (!ok || index != mine) {
+	if mine := s.leaseClaimMine.Load(); mine != 0 && (!ok || number != mine) {
 		s.leaseDemote()
 	}
 }
 
-// leasePromote promotes the lessor under this member's claim index.
-func (s *EtcdServer) leasePromote(index uint64) {
+// leasePromote promotes the lessor under this member's claim number.
+func (s *EtcdServer) leasePromote(number uint64) {
 	s.leasePrimaryMu.Lock()
 	s.lessor.Promote(s.Cfg.LeasePromoteExtensionOrDefault())
-	s.leaseClaimMine.Store(index)
+	s.leaseClaimMine.Store(number)
 	s.leasePrimaryMu.Unlock()
 	s.kickLeasePrimary()
 }
