@@ -463,7 +463,9 @@ func (le *lessor) Renew(id LeaseID) (int64, error) {
 			return -1, ErrNotPrimary
 		}
 	}
-	l.refresh(0)
+	// Never earlier than the expiry Promote set: its extension covers the
+	// renewals the previous primary acknowledged (etcd-grove#90).
+	l.refreshKeepLater()
 	item := &LeaseWithTime{id: l.ID, time: l.expiry}
 	le.leaseExpiredNotifier.RegisterOrUpdate(item)
 	le.mu.Unlock()

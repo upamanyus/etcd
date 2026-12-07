@@ -88,6 +88,19 @@ func (l *Lease) refresh(extend time.Duration) {
 	l.expiry = newExpiry
 }
 
+// refreshKeepLater is refresh(0) that never moves the expiry earlier: a renewal
+// on the primary keeps an expiry that Promote extended (by the lease-promote
+// extension, which covers the renewals the previous primary acknowledged before
+// this member's claim was applied) until now + TTL passes it.
+func (l *Lease) refreshKeepLater() {
+	newExpiry := time.Now().Add(time.Duration(l.getRemainingTTL()) * time.Second)
+	l.expiryMu.Lock()
+	defer l.expiryMu.Unlock()
+	if newExpiry.After(l.expiry) {
+		l.expiry = newExpiry
+	}
+}
+
 // forever sets the expiry of lease to be forever.
 func (l *Lease) forever() {
 	l.expiryMu.Lock()
