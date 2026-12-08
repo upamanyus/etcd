@@ -1114,10 +1114,14 @@ func (s *EtcdServer) applySnapshot(ep *etcdProgress, toApply *toApply) {
 	if s.lessor != nil {
 		lg.Info("restoring lease store")
 
-		// Load the snapshot's claim first: it demotes the lessor unless the
-		// claim is the one that promoted it, before Recover brings in the
-		// snapshot's leases (with the expiry forever), which a lessor left
-		// primary under a superseded claim would renew (etcd-grove#90).
+		// Demote the lessor and load the snapshot's claim first, before
+		// Recover brings in the snapshot's leases (with the expiry forever),
+		// which a lessor left primary would renew (etcd-grove#90): under a
+		// superseded claim, or under its own claim a lease its revoke loop
+		// already found expired, whose revocation, tagged with that claim and
+		// above the snapshot's index, may still apply. The lessor is primary
+		// again once this member applies a claim of its own.
+		s.leaseDemote()
 		s.loadLeaseClaim(newbe)
 		s.lessor.Recover(newbe, func() lease.TxnDelete { return s.kv.Write(traceutil.TODO()) })
 
