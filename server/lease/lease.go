@@ -107,8 +107,12 @@ func (l *Lease) refreshKeepLater() {
 }
 
 // addDurationSat returns a + b, saturated at the int64 bounds instead of
-// wrapping.
+// wrapping. math.MaxInt64 absorbs (it stands for a saturated duration, so the
+// sum is never earlier than the exact one).
 func addDurationSat(a, b time.Duration) time.Duration {
+	if a == math.MaxInt64 || b == math.MaxInt64 {
+		return math.MaxInt64
+	}
 	if b > 0 && a > math.MaxInt64-b {
 		return math.MaxInt64
 	}
