@@ -126,6 +126,11 @@ type Lessor interface {
 	// Lookup gives the lease at a given lease id, if any
 	Lookup(id LeaseID) *Lease
 
+	// Expired reports whether there is a lease at the given lease id and it
+	// is expired, both read under the lessor's lock: ordered with Renew's
+	// expiry check and refresh, and with Promote's refresh.
+	Expired(id LeaseID) bool
+
 	// Leases lists all leases.
 	Leases() []*Lease
 
@@ -478,6 +483,13 @@ func (le *lessor) Lookup(id LeaseID) *Lease {
 	le.mu.RLock()
 	defer le.mu.RUnlock()
 	return le.leaseMap[id]
+}
+
+func (le *lessor) Expired(id LeaseID) bool {
+	le.mu.RLock()
+	defer le.mu.RUnlock()
+	l := le.leaseMap[id]
+	return l != nil && l.expired()
 }
 
 func (le *lessor) unsafeLeases() []*Lease {
@@ -889,6 +901,8 @@ func (fl *FakeLessor) Lookup(id LeaseID) *Lease {
 	}
 	return nil
 }
+
+func (fl *FakeLessor) Expired(id LeaseID) bool { return false }
 
 func (fl *FakeLessor) Leases() []*Lease { return nil }
 

@@ -330,13 +330,17 @@ func (s *EtcdServer) leaseTimeToLiveAsPrimary(ctx context.Context, r *pb.LeaseTi
 // lessor, by a revocation tagged with the claim under which the lessor is
 // primary: applied only if that claim is still the latest at its position in
 // the log. The claim is read before the lease: a lessor promoted again after
-// the read has a later claim, which skips this revocation.
+// the read has a later claim, which skips this revocation. The expiry is read
+// under the lessor's lock (Expired), where Renew checks it and refreshes: a
+// renewal that refreshes after this reading saw the lease expired too, and
+// waits for the revocation instead of being acknowledged.
 func (s *EtcdServer) revokeExpiredLease(ctx context.Context, lid int64) error {
 	claim := s.leaseClaimMine.Load()
 	if claim == 0 {
 		return lease.ErrNotPrimary
 	}
-	if l := s.lessor.Lookup(lease.LeaseID(lid)); l == nil || l.Remaining() > 0 {
+	expired := s.lessor.Expired(lease.LeaseID(lid))
+	if !expired {
 		// revoked already, or renewed since the lessor found it expired
 		return nil
 	}

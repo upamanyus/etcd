@@ -110,6 +110,8 @@ func (sl *SimpleLessor) Lookup(id lease.LeaseID) *lease.Lease {
 	return nil
 }
 
+func (sl *SimpleLessor) Expired(id lease.LeaseID) bool { return false }
+
 func (sl *SimpleLessor) Leases() []*lease.Lease { return nil }
 
 func (sl *SimpleLessor) ExpiredLeasesC() <-chan []*lease.Lease { return nil }
