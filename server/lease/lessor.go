@@ -468,6 +468,9 @@ func (le *lessor) Renew(id LeaseID) (int64, error) {
 			return -1, ErrNotPrimary
 		}
 	}
+	if RenewAfterExpiryCheckTestHook != nil {
+		RenewAfterExpiryCheckTestHook()
+	}
 	// Never earlier than the expiry Promote set: its extension covers the
 	// renewals the previous primary acknowledged (etcd-grove#90).
 	l.refreshKeepLater()
@@ -478,6 +481,10 @@ func (le *lessor) Renew(id LeaseID) (int64, error) {
 	leaseRenewed.Inc()
 	return l.ttl, nil
 }
+
+// RenewAfterExpiryCheckTestHook, if set (by tests only), runs in Renew between
+// its locked expiry check and the refresh, with le.mu held.
+var RenewAfterExpiryCheckTestHook func()
 
 func (le *lessor) Lookup(id LeaseID) *Lease {
 	le.mu.RLock()
