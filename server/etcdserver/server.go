@@ -1048,6 +1048,10 @@ func (s *EtcdServer) applyAll(ep *etcdProgress, apply *toApply) {
 	}
 }
 
+// applySnapshotAfterLeaseRecoverTestHook, if set (by tests only), runs in
+// applySnapshot just after the lessor recovers from the snapshot's backend.
+var applySnapshotAfterLeaseRecoverTestHook func()
+
 func (s *EtcdServer) applySnapshot(ep *etcdProgress, toApply *toApply) {
 	if raft.IsEmptySnap(toApply.snapshot) {
 		return
@@ -1120,6 +1124,9 @@ func (s *EtcdServer) applySnapshot(ep *etcdProgress, toApply *toApply) {
 		// primary under a superseded claim would renew (etcd-grove#90).
 		s.loadLeaseClaim(newbe)
 		s.lessor.Recover(newbe, func() lease.TxnDelete { return s.kv.Write(traceutil.TODO()) })
+		if applySnapshotAfterLeaseRecoverTestHook != nil {
+			applySnapshotAfterLeaseRecoverTestHook()
+		}
 
 		lg.Info("restored lease store")
 	}
