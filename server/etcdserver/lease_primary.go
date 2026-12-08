@@ -75,7 +75,9 @@ type leaseConfirmation struct {
 
 // ApplyLeasePrimary applies the claim, made by the entry being applied, of the
 // lessor's primacy for member (apply.LeasePrimaryApplier). It runs in the apply
-// loop, on every member, for the entries above the consistent index.
+// loop, on every member, for the entries above the consistent index. A claim of
+// this member's own is committed to the backend before it promotes the lessor,
+// so a claim promotes this member at most once, across restarts.
 func (s *EtcdServer) ApplyLeasePrimary(member uint64) {
 	tx := s.Backend().BatchTx()
 	tx.LockInsideApply()
@@ -85,6 +87,15 @@ func (s *EtcdServer) ApplyLeasePrimary(member uint64) {
 	tx.Unlock()
 	s.leaseClaimLatest.Store(&leaseClaim{number: number, member: member})
 	if member == uint64(s.MemberID()) {
+		// Commit the claim, with the consistent index (the backend's pre-commit
+		// hook saves it in the same transaction), before promoting under it: a
+		// claim applied again after a crash (raft replays the entries above the
+		// persisted consistent index) would get the same number and promote
+		// again under it, reviving a lease whose revocation, tagged with that
+		// number by the revoke loop before the crash, may still apply
+		// (etcd-grove#90). Once committed, the entry is at or below the
+		// consistent index, and is never applied to the backend again.
+		s.Backend().ForceCommit()
 		s.leasePromote(number)
 	} else {
 		s.leaseDemote()
