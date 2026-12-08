@@ -36,8 +36,22 @@ import (
 // NoLease is a special LeaseID representing the absence of a lease.
 const NoLease = LeaseID(0)
 
-// MaxLeaseTTL is the maximum lease TTL value
-const MaxLeaseTTL = 9000000000
+// MaxLeaseTTL is the maximum lease TTL value: 30 years (of 365 days), so that
+// a lease's expiry keeps its monotonic clock reading.
+//
+// The expiry is time.Now().Add(extend + TTL). Time.Add keeps the monotonic
+// reading only while the result's wall seconds since 1885 fit 33 bits, that is
+// before 2157-03-16T12:56:32Z (Unix 5907646592; time.go, addSec); past it the
+// expiry has none, Remaining, expired and the expiry notifier compare it by
+// the wall clock, and a forward wall-clock step revokes the lease that much
+// before its TTL elapses (etcd-grove#90). For a wall clock before 2125-01-01
+// (Unix 4891363200), every expiry with a TTL below 5907646592 - 4891363200 =
+// 1016283392 s (32.2 years) stays inside; 30 years (946080000 s) leaves
+// 70203392 s (2.2 years) for the extension Promote adds. The monotonic sum also
+// fits: a reading below 2^62 ns plus 9.5e17 ns stays below 2^63 - 1.
+// The previous value, 9e9 s (285 years), let a TTL above about 130 years
+// (in 2026) reach the wall-clock fallback.
+const MaxLeaseTTL = 946080000
 
 var (
 	forever = time.Time{}
