@@ -577,9 +577,11 @@ func (le *lessor) Promote(extend time.Duration) {
 //
 // computed exactly in integers (the float form rounds: it is within 1ns of this
 // value where time.Second*expires/target and |gap| are at most 2^50ns, 13
-// days, as at the default revoke rate with fewer than 8*10^8 leases). It assumes
-// expires >= 0, and target <= 1<<33
-// and expires/target < 1<<33 so that no product overflows; a target below 1 (a
+// days, as at the default revoke rate with fewer than 8*10^8 leases). For
+// expires >= 0 and target <= 9223372036, no intermediate overflows unless the
+// result itself is outside the int64 range (where the float form's conversion
+// is implementation-dependent): time.Second*(e/t) and the sum are at most the
+// result's floor, and time.Second*(e%t) < time.Second*t. A target below 1 (a
 // revoke rate of 1 or less, where the float form divides by zero) is taken as 1.
 func promoteDelay(expires, target int, gap time.Duration) time.Duration {
 	sec := int64(time.Second)
