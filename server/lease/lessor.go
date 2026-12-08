@@ -559,17 +559,44 @@ func (le *lessor) Promote(extend time.Duration) {
 		if expires <= targetExpiresPerSecond {
 			continue
 		}
-		rateDelay := float64(time.Second) * (float64(expires) / float64(targetExpiresPerSecond))
 		// If leases are extended by n seconds, leases n seconds ahead of the
 		// base window should be extended by only one second.
-		rateDelay -= float64(remaining - baseWindow)
-		delay := time.Duration(rateDelay)
+		delay := promoteDelay(expires, targetExpiresPerSecond, remaining-baseWindow)
 		nextWindow = baseWindow + delay
 		l.refresh(delay + extend)
 		item := &LeaseWithTime{id: l.ID, time: l.expiry}
 		le.leaseExpiredNotifier.RegisterOrUpdate(item)
 		le.scheduleCheckpointIfNeeded(l)
 	}
+}
+
+// promoteDelay returns time.Second*expires/target - gap, truncated toward
+// zero: the value of the float64 expression
+//
+//	time.Duration(float64(time.Second)*(float64(expires)/float64(target)) - float64(gap))
+//
+// computed exactly in integers (the float form rounds: it is within 1ns of this
+// value where time.Second*expires/target and |gap| are at most 2^50ns, 13
+// days, as at the default revoke rate with fewer than 8*10^8 leases). It assumes
+// expires >= 0, and target <= 1<<33
+// and expires/target < 1<<33 so that no product overflows; a target below 1 (a
+// revoke rate of 1 or less, where the float form divides by zero) is taken as 1.
+func promoteDelay(expires, target int, gap time.Duration) time.Duration {
+	sec := int64(time.Second)
+	e := int64(expires)
+	t := int64(target)
+	if t < 1 {
+		t = 1
+	}
+	// sec*e = sec*(e/t)*t + sec*(e%t), and 0 <= sec*(e%t) < sec*t.
+	q := sec*(e/t) + sec*(e%t)/t // floor(sec*e/t)
+	r := sec * (e % t) % t       // sec*e - t*q
+	d := q - int64(gap)
+	if d < 0 && r != 0 {
+		// the exact value d + r/t is negative and not an integer: truncate toward zero
+		d++
+	}
+	return time.Duration(d)
 }
 
 func (le *lessor) Demote() {
