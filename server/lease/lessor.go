@@ -522,6 +522,15 @@ func (le *lessor) Promote(extend time.Duration) {
 	le.mu.Lock()
 	defer le.mu.Unlock()
 
+	// A Promote while already primary (the server applying two lease-primary
+	// claims of its own in a row) ends the old primacy as a Demote would: close
+	// its demotec, so that a Renew waiting on it returns ErrNotPrimary and its
+	// caller retries under the new one. Without this, a Renew of a lease that
+	// expired under the old primacy waits for a revocation that this Promote's
+	// refresh may postpone indefinitely (etcd-grove#90).
+	if le.demotec != nil {
+		close(le.demotec)
+	}
 	le.demotec = make(chan struct{})
 
 	// refresh the expiries of all leases.
