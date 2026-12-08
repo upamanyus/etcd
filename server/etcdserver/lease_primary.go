@@ -99,8 +99,8 @@ func (s *EtcdServer) LeaseClaimCurrent(claim uint64) bool {
 }
 
 // loadLeaseClaim sets the latest applied claim from the backend be (at boot,
-// and after a snapshot replaces the backend), and demotes the lessor unless
-// that claim is the one that promoted it.
+// and when a snapshot replaces the backend, before the lessor recovers from it),
+// and demotes the lessor unless that claim is the one that promoted it.
 func (s *EtcdServer) loadLeaseClaim(be backend.Backend) {
 	number, member, ok := schema.ReadLeasePrimaryClaim(be.ReadTx())
 	if ok {
