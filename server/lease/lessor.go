@@ -444,6 +444,9 @@ func (le *lessor) Renew(id LeaseID) (int64, error) {
 		}
 	}
 
+	if RenewBetweenSectionsTestHook != nil {
+		RenewBetweenSectionsTestHook()
+	}
 	le.mu.Lock()
 	// Refresh only under the primacy the first section saw: a Demote since then
 	// (and any Promote after it) replaced demotec. A Demote sets every expiry
@@ -488,6 +491,10 @@ func (le *lessor) Renew(id LeaseID) (int64, error) {
 	leaseRenewed.Inc()
 	return l.ttl, nil
 }
+
+// RenewBetweenSectionsTestHook, if set (by tests only), runs in Renew between
+// its two critical sections, with le.mu released.
+var RenewBetweenSectionsTestHook func()
 
 func (le *lessor) Lookup(id LeaseID) *Lease {
 	le.mu.RLock()

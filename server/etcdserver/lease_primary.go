@@ -338,6 +338,10 @@ func (s *EtcdServer) leaseTimeToLiveAsPrimary(ctx context.Context, r *pb.LeaseTi
 	return resp, nil
 }
 
+// leaseRevokeAfterClaimReadTestHook, if set (by tests only), runs in
+// revokeExpiredLease after it reads the claim, before it reads the lease.
+var leaseRevokeAfterClaimReadTestHook func()
+
 // revokeExpiredLease revokes the lease lid, if it is expired in this member's
 // lessor, by a revocation tagged with the claim under which the lessor is
 // primary: applied only if that claim is still the latest at its position in
@@ -350,6 +354,9 @@ func (s *EtcdServer) revokeExpiredLease(ctx context.Context, lid int64) error {
 	claim := s.leaseClaimMine.Load()
 	if claim == 0 {
 		return lease.ErrNotPrimary
+	}
+	if leaseRevokeAfterClaimReadTestHook != nil {
+		leaseRevokeAfterClaimReadTestHook()
 	}
 	expired := s.lessor.Expired(lease.LeaseID(lid))
 	if !expired {
