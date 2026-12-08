@@ -37,8 +37,16 @@ func exactDelay(e, t int, gap time.Duration) (time.Duration, bool) {
 	return time.Duration(q.Int64()), x.IsInt()
 }
 
+// exactFits reports whether time.Second*e/t - gap truncated toward zero is an int64.
+func exactFits(e, t int, gap time.Duration) bool {
+	x := new(big.Rat).SetFrac(new(big.Int).Mul(big.NewInt(int64(time.Second)), big.NewInt(int64(e))), big.NewInt(int64(t)))
+	x.Sub(x, new(big.Rat).SetInt64(int64(gap)))
+	return new(big.Int).Quo(x.Num(), x.Denom()).IsInt64()
+}
+
 type delayStats struct {
 	cases, equal, mismatch, mismatchNonInt int
+	intAbove, intBelow                     int // int = float+1, int = float-1
 	maxDiff                                int64
 }
 
@@ -52,6 +60,11 @@ func (s *delayStats) check(t *testing.T, e, tg int, gap time.Duration) {
 	}
 	s.mismatch++
 	d := int64(got - want)
+	if d > 0 {
+		s.intAbove++
+	} else {
+		s.intBelow++
+	}
 	if d < 0 {
 		d = -d
 	}
@@ -67,8 +80,8 @@ func (s *delayStats) check(t *testing.T, e, tg int, gap time.Duration) {
 }
 
 func (s *delayStats) report(t *testing.T, name string) {
-	t.Logf("%s: %d cases, %d equal, %d differ (%d where the exact value is not an integer), max |diff| %dns",
-		name, s.cases, s.equal, s.mismatch, s.mismatchNonInt, s.maxDiff)
+	t.Logf("%s: %d cases, %d equal, %d differ (int above float %d, below %d; %d where the exact value is not an integer), max |diff| %dns",
+		name, s.cases, s.equal, s.mismatch, s.intAbove, s.intBelow, s.mismatchNonInt, s.maxDiff)
 }
 
 // TestPromoteDelayExhaustiveSmall: every target 1..1500 (revoke rates 2..2000),
@@ -177,4 +190,61 @@ func TestPromoteDelayEdges(t *testing.T) {
 	t.Logf("edges beyond 2^50ns (not checked): %d cases, %d equal, %d differ, max |diff| %dns", out.cases, out.equal, out.mismatch, out.maxDiff)
 	// a revoke rate of 1: target 0, where the float form divides by zero
 	t.Logf("target 0: promoteDelay(1, 0, 0) = %d (as target 1); float form %d", promoteDelay(1, 0, 0), floatDelay(1, 0, 0))
+}
+
+// TestPromoteDelayLargeCounts: lease counts near and above 9.2*10^9 (where
+// time.Second*e no longer fits in an int64) up to the int64 limit, for targets
+// with time.Second*e/t still an int64: the integer form is the exact value, so
+// no intermediate overflows. The float form's error there is logged.
+func TestPromoteDelayLargeCounts(t *testing.T) {
+	const maxInt = int(^uint(0) >> 1)
+	var cases, equal, maxDiff int64
+	check := func(e, tg int, g time.Duration) {
+		if e <= tg || !exactFits(e, tg, g) {
+			return
+		}
+		cases++
+		want, _ := exactDelay(e, tg, g)
+		if got := promoteDelay(e, tg, g); got != want {
+			t.Errorf("promoteDelay(%d, %d, %d) = %d, exact %d", e, tg, g, got, want)
+		}
+		d := int64(promoteDelay(e, tg, g) - floatDelay(e, tg, g))
+		if d < 0 {
+			d = -d
+		}
+		if d == 0 {
+			equal++
+		}
+		if d > maxDiff {
+			maxDiff = d
+		}
+	}
+	rng := rand.New(rand.NewSource(3))
+	// the largest e/t for which time.Second*(e/t) fits
+	maxQ := maxInt / int(time.Second)
+	for _, tg := range []int{1, 2, 7, 750, 1000, 1 << 20, 1 << 33, 9223372036} {
+		es := []int{9_200_000_000, 9_223_372_036, 9_223_372_037, 9_300_000_000, 1e12, 6_917_529_027_641, maxInt}
+		if maxQ < maxInt/tg {
+			es = append(es, maxQ*tg-1, maxQ*tg, maxQ*tg+tg-1, (maxQ-1)*tg+tg-1)
+		}
+		for i := 0; i < 100_000; i++ {
+			es = append(es, 9_000_000_000+rng.Intn(1<<40))
+			if maxQ < maxInt/tg {
+				es = append(es, maxQ*tg-rng.Intn(1<<40))
+			} else {
+				es = append(es, maxInt-rng.Intn(1<<40))
+			}
+		}
+		for _, e := range es {
+			for _, g := range []time.Duration{0, 1, -1, time.Second, -time.Second, 1 << 50, -(1 << 50)} {
+				check(e, tg, g)
+			}
+		}
+	}
+	t.Logf("large counts: %d cases checked against the exact value; float form equal in %d, max |int - float| %dns", cases, equal, maxDiff)
+	// past the int64 range: e/t > maxQ, where the float form's conversion is
+	// implementation-dependent and the integer form wraps (no panic)
+	for _, c := range [][2]int{{6_917_529_028_000, 750}, {maxInt, 750}, {maxInt, 1}} {
+		t.Logf("out of range: e=%d t=%d: exact fits %v, int %d, float %d", c[0], c[1], exactFits(c[0], c[1], 0), promoteDelay(c[0], c[1], 0), floatDelay(c[0], c[1], 0))
+	}
 }
