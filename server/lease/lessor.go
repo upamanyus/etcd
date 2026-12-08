@@ -577,23 +577,38 @@ func (le *lessor) Promote(extend time.Duration) {
 //
 // computed exactly in integers (the float form rounds: it is within 1ns of this
 // value where time.Second*expires/target and |gap| are at most 2^50ns, 13
-// days, as at the default revoke rate with fewer than 8*10^8 leases). For
-// expires >= 0 and target <= 9223372036, no intermediate overflows unless the
-// result itself is outside the int64 range (where the float form's conversion
-// is implementation-dependent): time.Second*(e/t) and the sum are at most the
-// result's floor, and time.Second*(e%t) < time.Second*t. A target below 1 (a
-// revoke rate of 1 or less, where the float form divides by zero) is taken as 1.
+// days, as at the default revoke rate with fewer than 8*10^8 leases). Where the
+// value exceeds the int64 range, it saturates upward to math.MaxInt64 instead
+// of wrapping (it is never below the int64 range: gap <= math.MaxInt64), so a
+// delay is never earlier than the exact one; it also returns math.MaxInt64,
+// later than the exact value, whenever expires/target exceeds
+// math.MaxInt64/time.Second (6.9*10^12 leases at the default rate). It assumes
+// expires >= 0 and target <= 9223372036; a target below 1 (a revoke rate of 1
+// or less, where the float form divides by zero) is taken as 1.
 func promoteDelay(expires, target int, gap time.Duration) time.Duration {
 	sec := int64(time.Second)
 	e := int64(expires)
 	t := int64(target)
+	g := int64(gap)
 	if t < 1 {
 		t = 1
 	}
+	if e/t > math.MaxInt64/sec {
+		return math.MaxInt64
+	}
 	// sec*e = sec*(e/t)*t + sec*(e%t), and 0 <= sec*(e%t) < sec*t.
-	q := sec*(e/t) + sec*(e%t)/t // floor(sec*e/t)
-	r := sec * (e % t) % t       // sec*e - t*q
-	d := q - int64(gap)
+	hi := sec * (e / t)     // at most math.MaxInt64
+	lo := sec * (e % t) / t // in [0, sec)
+	r := sec * (e % t) % t  // sec*e - t*(hi+lo)
+	// d = hi - g + lo, saturated: hi, lo >= 0, so only an upward overflow
+	if g < 0 && hi > math.MaxInt64+g {
+		return math.MaxInt64
+	}
+	d := hi - g
+	if d > math.MaxInt64-lo {
+		return math.MaxInt64
+	}
+	d += lo
 	if d < 0 && r != 0 {
 		// the exact value d + r/t is negative and not an integer: truncate toward zero
 		d++
