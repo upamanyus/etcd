@@ -563,7 +563,7 @@ func (le *lessor) Promote(extend time.Duration) {
 		// base window should be extended by only one second.
 		delay := promoteDelay(expires, targetExpiresPerSecond, remaining-baseWindow)
 		nextWindow = baseWindow + delay
-		l.refresh(delay + extend)
+		l.refresh(addDurationSat(delay, extend))
 		item := &LeaseWithTime{id: l.ID, time: l.expiry}
 		le.leaseExpiredNotifier.RegisterOrUpdate(item)
 		le.scheduleCheckpointIfNeeded(l)

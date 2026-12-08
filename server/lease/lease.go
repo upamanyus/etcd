@@ -80,9 +80,11 @@ func (l *Lease) getRemainingTTL() int64 {
 	return l.ttl
 }
 
-// refresh refreshes the expiry of the lease.
+// refresh refreshes the expiry of the lease, to now + extend + the remaining
+// TTL, the sum saturated at the int64 bounds instead of wrapping (a wrapped
+// expiry is in the past, and the lease is revoked at once).
 func (l *Lease) refresh(extend time.Duration) {
-	newExpiry := time.Now().Add(extend + time.Duration(l.getRemainingTTL())*time.Second)
+	newExpiry := time.Now().Add(addDurationSat(extend, ttlDuration(l.getRemainingTTL())))
 	l.expiryMu.Lock()
 	defer l.expiryMu.Unlock()
 	l.expiry = newExpiry
@@ -96,12 +98,37 @@ func (l *Lease) refresh(extend time.Duration) {
 // (no Demote since), where no lease has the "forever" zero expiry of a
 // non-primary (and a zero expiry is replaced: every now + TTL is after it).
 func (l *Lease) refreshKeepLater() {
-	newExpiry := time.Now().Add(time.Duration(l.getRemainingTTL()) * time.Second)
+	newExpiry := time.Now().Add(ttlDuration(l.getRemainingTTL()))
 	l.expiryMu.Lock()
 	defer l.expiryMu.Unlock()
 	if newExpiry.After(l.expiry) {
 		l.expiry = newExpiry
 	}
+}
+
+// addDurationSat returns a + b, saturated at the int64 bounds instead of
+// wrapping.
+func addDurationSat(a, b time.Duration) time.Duration {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+// ttlDuration returns ttl seconds as a Duration, saturated at the int64 bounds
+// instead of wrapping (a TTL is at most MaxLeaseTTL, but a checkpointed
+// remaining TTL is not checked).
+func ttlDuration(ttl int64) time.Duration {
+	if ttl > math.MaxInt64/int64(time.Second) {
+		return math.MaxInt64
+	}
+	if ttl < math.MinInt64/int64(time.Second) {
+		return math.MinInt64
+	}
+	return time.Duration(ttl) * time.Second
 }
 
 // forever sets the expiry of lease to be forever.
