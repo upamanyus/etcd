@@ -715,3 +715,61 @@ type fakeCluster struct {
 func (c fakeCluster) Version() *semver.Version {
 	return c.version
 }
+
+// TestLessorExpireAndPromoteAgain: a Renew of an expired lease waits for its
+// revocation or the lessor's demotion. A second Promote without a Demote (the
+// server applying two lease-primary claims of its own in a row) refreshes the
+// lease, so its revocation never comes; the waiting Renew must return
+// ErrNotPrimary (the caller retries under the new primacy), not block until
+// Stop (etcd-grove#90).
+func TestLessorExpireAndPromoteAgain(t *testing.T) {
+	lg := zap.NewNop()
+	dir, be := NewTestBackend(t)
+	defer os.RemoveAll(dir)
+	defer be.Close()
+
+	testMinTTL := int64(1)
+
+	le := newLessor(lg, be, clusterLatest(), LessorConfig{MinLeaseTTL: testMinTTL})
+	defer le.Stop()
+
+	le.Promote(1 * time.Second)
+	l, err := le.Grant(1, testMinTTL)
+	if err != nil {
+		t.Fatalf("failed to create lease: %v", err)
+	}
+
+	select {
+	case el := <-le.ExpiredLeasesC():
+		if el[0].ID != l.ID {
+			t.Fatalf("expired id = %x, want %x", el[0].ID, l.ID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("failed to receive expired lease")
+	}
+
+	donec := make(chan error, 1)
+	go func() {
+		_, err := le.Renew(l.ID)
+		donec <- err
+	}()
+
+	select {
+	case err := <-donec:
+		t.Fatalf("renew finished before revocation or demotion: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// A second promotion, with no demotion in between: the lease is refreshed,
+	// far enough that it does not expire again during the test.
+	le.Promote(30 * time.Second)
+
+	select {
+	case err := <-donec:
+		if !errors.Is(err, ErrNotPrimary) {
+			t.Fatalf("renew after a second promotion: %v, want ErrNotPrimary", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("renew still blocked 5s after a second promotion")
+	}
+}
