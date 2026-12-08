@@ -445,6 +445,16 @@ func (le *lessor) Renew(id LeaseID) (int64, error) {
 	}
 
 	le.mu.Lock()
+	// Refresh only under the primacy the first section saw: a Demote since then
+	// (and any Promote after it) replaced demotec. A Demote sets every expiry
+	// to forever, which a refresh would replace by now+TTL, earlier than the
+	// expiry Promote set, while a revoke goroutine that read the claim before
+	// the Demote may still find the lease expired and revoke it under that
+	// claim (etcd-grove#90).
+	if le.demotec != demotec {
+		le.mu.Unlock()
+		return -1, ErrNotPrimary
+	}
 	// Re-check in case the lease was revoked immediately after the previous check
 	l = le.leaseMap[id]
 	if l == nil {

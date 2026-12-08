@@ -92,9 +92,9 @@ func (l *Lease) refresh(extend time.Duration) {
 // on the primary keeps an expiry that Promote extended (by the lease-promote
 // extension, which covers the renewals the previous primary acknowledged before
 // this member's claim was applied) until now + TTL passes it.
-// Only Renew calls it, on the primary, where no lease has the "forever" zero
-// expiry of a non-primary (and a zero expiry is replaced: every now + TTL is
-// after it).
+// Only Renew calls it, on the primary, under the primacy its first section saw
+// (no Demote since), where no lease has the "forever" zero expiry of a
+// non-primary (and a zero expiry is replaced: every now + TTL is after it).
 func (l *Lease) refreshKeepLater() {
 	newExpiry := time.Now().Add(time.Duration(l.getRemainingTTL()) * time.Second)
 	l.expiryMu.Lock()
