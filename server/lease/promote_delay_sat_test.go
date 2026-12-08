@@ -67,3 +67,22 @@ func TestPromoteDelayNoWrap(t *testing.T) {
 		}
 	}
 }
+
+// TestPromoteSaturatedDelayRefresh: the pile-up refresh with a saturated delay,
+// as Promote does it (refresh(addDurationSat(delay, extend))): the expiry stays
+// saturated, now + math.MaxInt64 (292 years), whatever the extension and TTL.
+func TestPromoteSaturatedDelayRefresh(t *testing.T) {
+	delay := promoteDelay(7_000_000_000_000, 750, 0)
+	if delay != math.MaxInt64 {
+		t.Fatalf("promoteDelay(7*10^12, 750, 0) = %d, want math.MaxInt64", delay)
+	}
+	for _, extend := range []time.Duration{0, time.Second, -time.Hour, math.MaxInt64, math.MinInt64} {
+		for _, ttl := range []int64{1, MaxLeaseTTL} {
+			l := NewLease(1, ttl)
+			l.refresh(addDurationSat(delay, extend))
+			if rem := l.Remaining(); rem < math.MaxInt64-time.Hour {
+				t.Errorf("extend %d, TTL %ds: Remaining() = %v after a saturated refresh, want about math.MaxInt64", extend, ttl, rem)
+			}
+		}
+	}
+}

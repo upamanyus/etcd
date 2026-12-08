@@ -15,6 +15,7 @@
 package lease
 
 import (
+	"math"
 	"math/big"
 	"math/rand"
 	"testing"
@@ -198,9 +199,17 @@ func TestPromoteDelayEdges(t *testing.T) {
 // no intermediate overflows. The float form's error there is logged.
 func TestPromoteDelayLargeCounts(t *testing.T) {
 	const maxInt = int(^uint(0) >> 1)
-	var cases, equal, maxDiff int64
+	var cases, equal, maxDiff, saturated int64
 	check := func(e, tg int, g time.Duration) {
-		if e <= tg || !exactFits(e, tg, g) {
+		if e <= tg {
+			return
+		}
+		if e/tg > maxInt/int(time.Second) || !exactFits(e, tg, g) {
+			// saturated: math.MaxInt64 (TestPromoteDelayNoWrap)
+			saturated++
+			if got := promoteDelay(e, tg, g); got != math.MaxInt64 {
+				t.Errorf("promoteDelay(%d, %d, %d) = %d, want math.MaxInt64", e, tg, g, got)
+			}
 			return
 		}
 		cases++
@@ -241,9 +250,9 @@ func TestPromoteDelayLargeCounts(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("large counts: %d cases checked against the exact value; float form equal in %d, max |int - float| %dns", cases, equal, maxDiff)
+	t.Logf("large counts: %d cases checked against the exact value; float form equal in %d, max |int - float| %dns; %d saturated to math.MaxInt64", cases, equal, maxDiff, saturated)
 	// past the int64 range: e/t > maxQ, where the float form's conversion is
-	// implementation-dependent and the integer form wraps (no panic)
+	// implementation-dependent and the integer form saturates
 	for _, c := range [][2]int{{6_917_529_028_000, 750}, {maxInt, 750}, {maxInt, 1}} {
 		t.Logf("out of range: e=%d t=%d: exact fits %v, int %d, float %d", c[0], c[1], exactFits(c[0], c[1], 0), promoteDelay(c[0], c[1], 0), floatDelay(c[0], c[1], 0))
 	}
