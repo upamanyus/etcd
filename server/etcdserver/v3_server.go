@@ -147,7 +147,7 @@ func (s *EtcdServer) Range(ctx context.Context, r *pb.RangeRequest) (*pb.RangeRe
 		return s.authStore.IsRangePermitted(ai, r.Key, r.RangeEnd)
 	}
 
-	get := func() { resp, _, err = txn.Range(ctx, s.Logger(), s.KV(), r, true) }
+	get := func() { resp, err = s.rangeOpen(ctx, r, true) }
 	if serr := s.doSerialize(ctx, chk, get); serr != nil {
 		err = serr
 		return nil, err
@@ -197,7 +197,7 @@ func (s *EtcdServer) RangeStream(r *pb.RangeRequest, rs pb.KV_RangeStreamServer)
 
 func (s *EtcdServer) rangeStream(ctx context.Context, r *pb.RangeRequest, rs pb.KV_RangeStreamServer) error {
 	if r.CountOnly {
-		resp, _, err := txn.Range(ctx, s.Logger(), s.KV(), r, false)
+		resp, err := s.rangeOpen(ctx, r, false)
 		if err != nil {
 			return err
 		}
@@ -221,7 +221,7 @@ func (s *EtcdServer) rangeStream(ctx context.Context, r *pb.RangeRequest, rs pb.
 	var headerRev int64
 	for {
 		// gofail: var beforeRangeStreamChunk struct{}
-		resp, _, err := txn.Range(ctx, s.Logger(), s.KV(), r, false)
+		resp, err := s.rangeOpen(ctx, r, false)
 		if err != nil {
 			return err
 		}
@@ -253,7 +253,7 @@ func (s *EtcdServer) rangeStream(ctx context.Context, r *pb.RangeRequest, rs pb.
 			out.More = resp.More
 			out.Count = count
 			if resp.More {
-				remaining, cerr := txn.Count(ctx, s.Logger(), s.KV(), nextKey, r.RangeEnd, r.Revision)
+				remaining, cerr := s.countOpen(ctx, nextKey, r.RangeEnd, r.Revision)
 				if cerr != nil {
 					return cerr
 				}
@@ -271,6 +271,27 @@ func (s *EtcdServer) rangeStream(ctx context.Context, r *pb.RangeRequest, rs pb.
 		r.Limit = adjustChunkLimit(r.Limit, proto.Size(resp), int(s.Cfg.MaxRequestBytes))
 		r.Limit = min(r.Limit, totalLimit-count)
 	}
+}
+
+// rangeOpen is txn.Range on the store with the backend open (readBackend):
+// ErrStopped once the server's Cleanup has closed the backend.
+func (s *EtcdServer) rangeOpen(ctx context.Context, r *pb.RangeRequest, withTotalCount bool) (*pb.RangeResponse, error) {
+	var resp *pb.RangeResponse
+	var err error
+	if serr := s.readBackend(func() { resp, _, err = txn.Range(ctx, s.Logger(), s.KV(), r, withTotalCount) }); serr != nil {
+		return nil, serr
+	}
+	return resp, err
+}
+
+// countOpen is txn.Count on the store with the backend open (readBackend).
+func (s *EtcdServer) countOpen(ctx context.Context, key, rangeEnd []byte, revision int64) (int64, error) {
+	var n int64
+	var err error
+	if serr := s.readBackend(func() { n, err = txn.Count(ctx, s.Logger(), s.KV(), key, rangeEnd, revision) }); serr != nil {
+		return 0, serr
+	}
+	return n, err
 }
 
 const initialStreamChunkLimit = 10
@@ -364,7 +385,11 @@ func (s *EtcdServer) Txn(ctx context.Context, r *pb.TxnRequest) (*pb.TxnResponse
 		}(time.Now())
 
 		get := func() {
-			resp, _, err = txn.Txn(ctx, s.Logger(), r, s.Cfg.ServerFeatureGate.Enabled(features.TxnModeWriteWithSharedBuffer), s.KV(), s.lessor, false)
+			if serr := s.readBackend(func() {
+				resp, _, err = txn.Txn(ctx, s.Logger(), r, s.Cfg.ServerFeatureGate.Enabled(features.TxnModeWriteWithSharedBuffer), s.KV(), s.lessor, false)
+			}); serr != nil {
+				resp, err = nil, serr
+			}
 		}
 		if serr := s.doSerialize(ctx, chk, get); serr != nil {
 			return nil, serr
@@ -409,9 +434,9 @@ func (s *EtcdServer) Compact(ctx context.Context, r *pb.CompactionRequest) (*pb.
 		// commit so it won't resume following a crash.
 		//
 		// `applySnapshot` sets a new backend instance, so we need to acquire the bemu lock.
-		s.bemu.RLock()
-		s.be.ForceCommit()
-		s.bemu.RUnlock()
+		if serr := s.readBackend(func() { s.be.ForceCommit() }); serr != nil {
+			return nil, serr
+		}
 		trace.Step("physically toApply compaction")
 	}
 	if err != nil {
