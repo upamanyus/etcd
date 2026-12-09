@@ -22,6 +22,7 @@ import (
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/membershippb"
 	"go.etcd.io/etcd/api/v3/version"
+	"go.etcd.io/etcd/server/v3/etcdserver/errors"
 	serverversion "go.etcd.io/etcd/server/v3/etcdserver/version"
 	"go.etcd.io/etcd/server/v3/storage/schema"
 )
@@ -77,6 +78,9 @@ func (s *serverVersionAdapter) UpdateStorageVersion(target semver.Version) error
 	// `applySnapshot` sets a new backend instance, so we need to acquire the bemu lock.
 	s.bemu.RLock()
 	defer s.bemu.RUnlock()
+	if s.beClosed {
+		return errors.ErrStopped
+	}
 
 	tx := s.be.BatchTx()
 	tx.LockOutsideApply()

@@ -66,6 +66,7 @@ var (
 	ErrMissingKey           = errors.New("auth: missing key data")
 	ErrKeyMismatch          = errors.New("auth: public and private keys don't match")
 	ErrVerifyOnly           = errors.New("auth: token signing attempted with verify-only key")
+	ErrAuthStoreClosed      = errors.New("auth: auth store is closed")
 )
 
 const (
@@ -251,8 +252,13 @@ type authStore struct {
 	enabledMu sync.RWMutex
 
 	// beMu guards be against the permission checks, which run outside
-	// the apply loop, while Recover replaces it.
+	// the apply loop, while Recover replaces it, and closed: a check holds
+	// it as a reader for as long as it reads be (lockedReadTx).
 	beMu sync.RWMutex
+	// closed is set by Close: the server closes the backend after it, and
+	// the permission checks then fail with ErrAuthStoreClosed instead of
+	// reading it.
+	closed bool
 
 	// rangePermCache needs to be protected by rangePermCacheMu
 	// rangePermCacheMu needs to be write locked only in initialization phase or configuration changes
@@ -325,6 +331,11 @@ func (as *authStore) AuthDisable() {
 }
 
 func (as *authStore) Close() error {
+	// Wait for the checks reading the backend, and keep later ones from reading it.
+	as.beMu.Lock()
+	as.closed = true
+	as.beMu.Unlock()
+
 	as.enabledMu.Lock()
 	defer as.enabledMu.Unlock()
 	if !as.enabled {
@@ -371,8 +382,11 @@ func (as *authStore) CheckPassword(username, password string) (uint64, error) {
 	// CompareHashAndPassword is very expensive, so we use closures
 	// to avoid putting it in the critical section of the tx lock.
 	revision, err := func() (uint64, error) {
-		tx := as.lockedReadTx()
-		defer tx.RUnlock()
+		tx, err := as.lockedReadTx()
+		if err != nil {
+			return 0, err
+		}
+		defer as.unlockReadTx(tx)
 
 		user = tx.UnsafeGetUser(username)
 		if user == nil {
@@ -885,8 +899,11 @@ func (as *authStore) isOpPermitted(userName string, revision uint64, key, rangeE
 		return ErrAuthOldRevision
 	}
 
-	tx := as.lockedReadTx()
-	defer tx.RUnlock()
+	tx, err := as.lockedReadTx()
+	if err != nil {
+		return err
+	}
+	defer as.unlockReadTx(tx)
 
 	user := tx.UnsafeGetUser(userName)
 	if user == nil {
@@ -926,8 +943,11 @@ func (as *authStore) IsAdminPermitted(authInfo *AuthInfo) error {
 		return ErrUserEmpty
 	}
 
-	tx := as.lockedReadTx()
-	defer tx.RUnlock()
+	tx, err := as.lockedReadTx()
+	if err != nil {
+		return err
+	}
+	defer as.unlockReadTx(tx)
 	u := tx.UnsafeGetUser(authInfo.Username)
 
 	if u == nil {
@@ -941,15 +961,25 @@ func (as *authStore) IsAdminPermitted(authInfo *AuthInfo) error {
 	return nil
 }
 
-// lockedReadTx returns a read transaction of the current backend, locked
-// before Recover can replace that backend: the server closes a replaced
-// backend only after Recover, and closing waits for read transactions to unlock.
-func (as *authStore) lockedReadTx() AuthReadTx {
+// lockedReadTx returns a read transaction of the current backend, locked, with
+// beMu held as a reader until unlockReadTx: neither Recover can replace that
+// backend nor Close let the server close it while the transaction is in use.
+// Once Close has run, it returns ErrAuthStoreClosed.
+func (as *authStore) lockedReadTx() (AuthReadTx, error) {
 	as.beMu.RLock()
-	defer as.beMu.RUnlock()
+	if as.closed {
+		as.beMu.RUnlock()
+		return nil, ErrAuthStoreClosed
+	}
 	tx := as.be.ReadTx()
 	tx.RLock()
-	return tx
+	return tx, nil
+}
+
+// unlockReadTx unlocks a transaction of lockedReadTx.
+func (as *authStore) unlockReadTx(tx AuthReadTx) {
+	tx.RUnlock()
+	as.beMu.RUnlock()
 }
 
 func (as *authStore) IsAuthEnabled() bool {

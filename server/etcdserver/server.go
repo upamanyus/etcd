@@ -265,6 +265,7 @@ type EtcdServer struct {
 	lessor     lease.Lessor
 	bemu       sync.RWMutex
 	be         backend.Backend
+	beClosed   bool // be closed by Cleanup; guarded by bemu (readBackend)
 	beHooks    *serverstorage.BackendHooks
 	authStore  auth.AuthStore
 	alarmStore *v3alarm.AlarmStore
@@ -976,7 +977,10 @@ func (s *EtcdServer) Cleanup() {
 		s.authStore.Close()
 	}
 	if s.be != nil {
+		// Readers of the backend hold bemu as readers (readBackend): taking it as a
+		// writer waits for those in flight, and the ones after it see beClosed.
 		s.bemu.Lock()
+		s.beClosed = true
 		s.be.Close()
 		s.bemu.Unlock()
 	}
@@ -996,7 +1000,24 @@ func (s *EtcdServer) Defragment() error {
 	// phase included), turning a non-blocking defrag back into a fully blocking one.
 	s.bemu.RLock()
 	defer s.bemu.RUnlock()
+	if s.beClosed {
+		return errors.ErrStopped
+	}
 	return s.be.Defrag()
+}
+
+// readBackend runs read with the backend open, holding bemu as a reader, so that
+// Cleanup cannot close the backend while read runs; once Cleanup has closed it,
+// readBackend returns ErrStopped without running read. read must not wait for the
+// apply loop (applySnapshot takes bemu as a writer).
+func (s *EtcdServer) readBackend(read func()) error {
+	s.bemu.RLock()
+	defer s.bemu.RUnlock()
+	if s.beClosed {
+		return errors.ErrStopped
+	}
+	read()
+	return nil
 }
 
 func (s *EtcdServer) applyAll(ep *etcdProgress, apply *toApply) {
@@ -2260,6 +2281,9 @@ func (s *EtcdServer) StorageVersion() *semver.Version {
 	// `applySnapshot` sets a new backend instance, so we need to acquire the bemu lock.
 	s.bemu.RLock()
 	defer s.bemu.RUnlock()
+	if s.beClosed {
+		return nil
+	}
 
 	v, err := schema.DetectSchemaVersion(s.lg, s.be.ReadTx())
 	if err != nil {
