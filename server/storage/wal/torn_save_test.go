@@ -322,3 +322,38 @@ func TestRestartWithEntriesButNotCommit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, describe(stored), describe(ents))
 }
+
+// A CRC record whose CRC does not match the chain, after the entry records of a torn first
+// Save, is an error for Unsaved as for ReadAll (ErrCRCMismatch), not a record that follows the
+// entries ((false, nil)). A crash can leave one there only by tearing bytes inside a frame of
+// another type; Unsaved's answer must not keep such a WAL as if a Save had been made.
+func TestUnsavedCRCRecordAfterEntries(t *testing.T) {
+	lg := zaptest.NewLogger(t)
+	dir := filepath.Join(t.TempDir(), "wal")
+	w, err := Create(lg, dir, []byte("meta"))
+	require.NoError(t, err)
+	tornSave(t, w, []*raftpb.Entry{ent(1, 1, "a")})
+	// the frame of a CRC record with a CRC off the chain (encode would set the chain's)
+	w.mu.Lock()
+	e := w.encoder
+	rec := &walpb.Record{Type: new(int64(CrcType)), Crc: new(e.crc.Sum32() + 1)}
+	data, err := proto.Marshal(rec)
+	require.NoError(t, err)
+	data, lenField := prepareDataWithPadding(data)
+	e.mu.Lock()
+	require.NoError(t, write(e.bw, e.uint64buf, data, lenField))
+	e.mu.Unlock()
+	require.NoError(t, w.sync())
+	w.mu.Unlock()
+	require.NoError(t, w.Close())
+
+	unsaved, err := Unsaved(lg, dir)
+	require.ErrorIs(t, err, ErrCRCMismatch)
+	assert.False(t, unsaved)
+
+	w, err = Open(lg, dir, &walpb.Snapshot{})
+	require.NoError(t, err)
+	_, _, _, err = w.ReadAll()
+	require.ErrorIs(t, err, ErrCRCMismatch)
+	require.NoError(t, w.Close())
+}

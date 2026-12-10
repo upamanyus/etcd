@@ -284,6 +284,20 @@ func bootstrapSnapshot(cfg config.ServerConfig) *snap.Snapshotter {
 	return snap.New(cfg.Logger, cfg.SnapDir())
 }
 
+// syncBackendDir fsyncs the directory of the backend file, so that a backend file just created
+// keeps its name across a crash.
+func syncBackendDir(cfg config.ServerConfig) error {
+	df, err := fileutil.OpenDir(filepath.Dir(cfg.BackendPath()))
+	if err != nil {
+		return err
+	}
+	if err = fileutil.Fsync(df); err != nil {
+		df.Close()
+		return err
+	}
+	return df.Close()
+}
+
 // removeBackendDurably removes the backend file, if any, and syncs its directory.
 func removeBackendDurably(cfg config.ServerConfig) error {
 	bepath := cfg.BackendPath()
@@ -315,6 +329,15 @@ func bootstrapBackend(cfg config.ServerConfig, haveWAL bool) (backend *bootstrap
 			be.Close()
 		}
 	}()
+	if !beExist {
+		// OpenBackend created the backend file: make its name durable before anything is
+		// committed to it. fsync(2): "Calling fsync() does not necessarily ensure that the entry
+		// in the directory containing the file has also reached disk. For that an explicit
+		// fsync() on a file descriptor for the directory is also needed."
+		if err = syncBackendDir(cfg); err != nil {
+			return nil, err
+		}
+	}
 	ci.SetBackend(be)
 	schema.CreateMetaBucket(be.BatchTx())
 	if cfg.BootstrapDefragThresholdMegabytes != 0 {

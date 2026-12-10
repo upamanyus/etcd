@@ -58,6 +58,16 @@ func Unsaved(lg *zap.Logger, dirpath string) (bool, error) {
 	rec := &walpb.Record{}
 	entries := false
 	for err = decoder.Decode(rec); err == nil; err = decoder.Decode(rec) {
+		// A CRC record is checked first, as ReadAll checks it: one whose CRC does not
+		// match the chain is an error, also after entry records (where it would
+		// otherwise count as a record that follows them).
+		if rec.GetType() == CrcType {
+			crc := decoder.LastCRC()
+			if crc != 0 && rec.Validate(crc) != nil {
+				return false, ErrCRCMismatch
+			}
+			decoder.UpdateCRC(rec.GetCrc())
+		}
 		if entries && rec.GetType() != EntryType {
 			// a record follows entry records: they count
 			return false, nil
@@ -75,11 +85,7 @@ func Unsaved(lg *zap.Logger, dirpath string) (bool, error) {
 			}
 		case MetadataType:
 		case CrcType:
-			crc := decoder.LastCRC()
-			if crc != 0 && rec.Validate(crc) != nil {
-				return false, ErrCRCMismatch
-			}
-			decoder.UpdateCRC(rec.GetCrc())
+			// checked above
 		default:
 			return false, fmt.Errorf("unexpected block type %d", rec.GetType())
 		}
