@@ -329,14 +329,14 @@ func bootstrapBackend(cfg config.ServerConfig, haveWAL bool) (backend *bootstrap
 			be.Close()
 		}
 	}()
-	if !beExist {
-		// OpenBackend created the backend file: make its name durable before anything is
-		// committed to it. fsync(2): "Calling fsync() does not necessarily ensure that the entry
-		// in the directory containing the file has also reached disk. For that an explicit
-		// fsync() on a file descriptor for the directory is also needed."
-		if err = syncBackendDir(cfg); err != nil {
-			return nil, err
-		}
+	// Make the backend file's name durable before anything is committed to it, whether
+	// OpenBackend created the file now or an earlier start did: a start that exited between
+	// creating it and this sync leaves a file that Exist sees but whose name is not durable.
+	// fsync(2): "Calling fsync() does not necessarily ensure that the entry in the directory
+	// containing the file has also reached disk. For that an explicit fsync() on a file
+	// descriptor for the directory is also needed."
+	if err = syncBackendDir(cfg); err != nil {
+		return nil, err
 	}
 	ci.SetBackend(be)
 	schema.CreateMetaBucket(be.BatchTx())
