@@ -339,7 +339,7 @@ func (s *store) restore() error {
 		)
 		s.revMu.Unlock()
 	}
-	scheduledCompact, _ := UnsafeReadScheduledCompact(tx)
+	scheduledCompact, scheduledCompactFound := UnsafeReadScheduledCompact(tx)
 	// index keys concurrently as they're loaded in from tx
 	keysGauge.Set(0)
 	rkvc, revc := restoreIntoIndex(s.lg, s.kvindex)
@@ -387,7 +387,7 @@ func (s *store) restore() error {
 	}
 
 	if scheduledCompact <= s.compactMainRev {
-		scheduledCompact = 0
+		scheduledCompactFound = false
 	}
 
 	for key, lid := range keyToLease {
@@ -408,7 +408,7 @@ func (s *store) restore() error {
 
 	s.lg.Info("kvstore restored", zap.Int64("current-rev", s.currentRev))
 
-	if scheduledCompact != 0 {
+	if scheduledCompactFound {
 		if _, err := s.compactLockfree(scheduledCompact); err != nil {
 			s.lg.Warn("compaction encountered error",
 				zap.Int64("scheduled-compact-revision", scheduledCompact),
