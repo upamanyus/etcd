@@ -69,7 +69,12 @@ func TestScheduleCompaction(t *testing.T) {
 		b, _ := betesting.NewDefaultTmpBackend(t)
 		s := NewStore(zaptest.NewLogger(t), b, &lease.FakeLessor{}, StoreConfig{})
 		fi := newFakeIndex()
-		fi.indexCompactRespc <- tt.keep
+		// scheduleCompaction asks the index for the hash's keep set (Keep), then compacts it
+		// (Compact): one answer each
+		go func(keep map[Revision]struct{}) {
+			fi.indexCompactRespc <- keep
+			fi.indexCompactRespc <- keep
+		}(tt.keep)
 		s.kvindex = fi
 
 		tx := s.b.BatchTx()

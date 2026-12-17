@@ -31,6 +31,16 @@ func (s *store) scheduleCompaction(compactMainRev, prevCompactRev int64) (KeyVal
 	s.b.LockForSafeRangeDelete()
 	defer s.b.UnlockForSafeRangeDelete()
 
+	// The hash this compaction stores answers HashKV at (compactMainRev, prevCompactRev), as
+	// hashByRev does on a member that has not applied this compaction yet: hash with hashByRev's
+	// keep set, taken before the index is compacted (Compact's keep set also holds the tombstone
+	// at compactMainRev, which Keep drops, so the two differ when no key is live there).
+	hashKeep := s.kvindex.Keep(compactMainRev)
+	exactKeep := false
+	if len(hashKeep) == 0 && prevCompactRev > 0 {
+		hashKeep, exactKeep = s.kvindex.Keep(prevCompactRev), true
+	}
+
 	totalStart := time.Now()
 	keep := s.kvindex.Compact(compactMainRev)
 	indexCompactionPauseMs.Observe(float64(time.Since(totalStart) / time.Millisecond))
@@ -45,7 +55,8 @@ func (s *store) scheduleCompaction(compactMainRev, prevCompactRev int64) (KeyVal
 	binary.BigEndian.PutUint64(end, uint64(compactMainRev+1))
 
 	batchNum := s.cfg.CompactionBatchLimit
-	h := newKVHasher(prevCompactRev, compactMainRev, keep)
+	h := newKVHasher(prevCompactRev, compactMainRev, hashKeep)
+	h.exactKeep = exactKeep
 	last := make([]byte, 8+1+8)
 	for {
 		var rev Revision

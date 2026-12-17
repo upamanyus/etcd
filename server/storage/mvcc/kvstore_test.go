@@ -339,7 +339,11 @@ func TestStoreCompact(t *testing.T) {
 	fi := s.kvindex.(*fakeIndex)
 
 	s.currentRev = 3
-	fi.indexCompactRespc <- map[Revision]struct{}{{Main: 1}: {}}
+	// the compaction asks the index for the hash's keep set (Keep), then compacts it (Compact)
+	go func() {
+		fi.indexCompactRespc <- map[Revision]struct{}{{Main: 1}: {}}
+		fi.indexCompactRespc <- map[Revision]struct{}{{Main: 1}: {}}
+	}()
 	key1 := newTestRevBytes(Revision{Main: 1})
 	key2 := newTestRevBytes(Revision{Main: 2})
 	b.tx.rangeRespc <- rangeResp{[][]byte{}, [][]byte{}}
@@ -366,6 +370,7 @@ func TestStoreCompact(t *testing.T) {
 		t.Errorf("tx actions = %+v, want %+v", g, wact)
 	}
 	wact = []testutil.Action{
+		{Name: "keep", Params: []any{int64(3)}},
 		{Name: "compact", Params: []any{int64(3)}},
 	}
 	if g := fi.Action(); !reflect.DeepEqual(g, wact) {
