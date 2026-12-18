@@ -942,7 +942,10 @@ func TestConcurrentApplyAndSnapshotV3(t *testing.T) {
 	s.kv = mvcc.New(lg, be, &lease.FakeLessor{}, mvcc.StoreConfig{})
 	s.be = be
 
+	s.memberID = 1
+	s.Cfg.CorruptCheckTime = time.Millisecond
 	s.start()
+	s.GoAttach(s.monitorKVHash)
 	defer s.Stop()
 
 	// submit applied entries and snap entries
