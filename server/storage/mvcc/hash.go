@@ -144,7 +144,8 @@ func (s *hashStorage) Hash() (hash uint32, revision int64, err error) {
 func (s *hashStorage) HashByRev(rev int64) (KeyValueHash, int64, error) {
 	s.hashMu.RLock()
 	for _, h := range s.hashes {
-		if rev == h.Revision {
+		// rev 0 is the latest revision, not the revision a hash stored by a compaction at 0 hashes
+		if rev != 0 && rev == h.Revision {
 			s.hashMu.RUnlock()
 
 			s.store.revMu.RLock()
