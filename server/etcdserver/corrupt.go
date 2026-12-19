@@ -16,13 +16,14 @@ package etcdserver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -420,8 +421,8 @@ func (cm *corruptionChecker) uncheckedRevisions() []mvcc.KeyValueHash {
 
 	hashes := cm.hasher.Hashes()
 	// Sort in descending order
-	sort.Slice(hashes, func(i, j int) bool {
-		return hashes[i].Revision > hashes[j].Revision
+	slices.SortFunc(hashes, func(a, b mvcc.KeyValueHash) int {
+		return cmp.Compare(b.Revision, a.Revision)
 	})
 	for i, hash := range hashes {
 		if hash.Revision <= lastRevisionChecked {
