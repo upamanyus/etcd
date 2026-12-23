@@ -211,12 +211,13 @@ func visitEnumNumber(enum protoreflect.EnumDescriptor, number protoreflect.EnumN
 	if err != nil {
 		return err
 	}
-	intNumber := int(number)
-	fields := enum.Values()
-	if intNumber >= fields.Len() || intNumber < 0 {
-		return fmt.Errorf("could not visit EnumNumber [%d]", intNumber)
+	value := enum.Values().ByNumber(number)
+	if value == nil {
+		// Enums are open: a client may send a value this version does not
+		// know, which has no etcd version annotation.
+		return nil
 	}
-	return visitEnumValue(fields.Get(intNumber), visitor)
+	return visitEnumValue(value, visitor)
 }
 
 func visitEnumValue(enum protoreflect.EnumValueDescriptor, visitor Visitor) error {

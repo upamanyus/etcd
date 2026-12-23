@@ -163,6 +163,16 @@ func TestEtcdVersionFromMessage(t *testing.T) {
 			expect: &version.V3_1,
 		},
 		{
+			name:   "Enum CompareResult set to an unknown value implies v3.0",
+			input:  &etcdserverpb.Compare{Result: 99},
+			expect: &version.V3_0,
+		},
+		{
+			name:   "Enum CompareResult set to a negative value implies v3.0",
+			input:  &etcdserverpb.Compare{Result: -1},
+			expect: &version.V3_0,
+		},
+		{
 			name:   "Oneof Compare version set implies v3.1",
 			input:  &etcdserverpb.Compare{TargetUnion: &etcdserverpb.Compare_Version{}},
 			expect: &version.V3_0,
