@@ -443,7 +443,7 @@ func (s *v3Manager) copyAndVerifyDB() error {
 		return err
 	}
 	sha := make([]byte, sha256.Size)
-	if _, err := srcf.Read(sha); err != nil {
+	if _, err := io.ReadFull(srcf, sha); err != nil {
 		return err
 	}
 	if _, err := srcf.Seek(0, io.SeekStart); err != nil {
