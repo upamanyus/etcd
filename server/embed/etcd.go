@@ -496,6 +496,9 @@ func stopServers(ctx context.Context, ss *servers) {
 	// See https://github.com/grpc/grpc-go/issues/1384#issuecomment-317124531
 	// and https://github.com/etcd-io/etcd/issues/8916
 	if ss.secure && ss.http != nil {
+		// close the connections that Shutdown left open: Stop waits for the
+		// handlers, which may be blocked in a write to them
+		ss.http.Close()
 		ss.grpc.Stop()
 		return
 	}
@@ -905,7 +908,10 @@ func (e *Etcd) startHandler(handler func() error) {
 func (e *Etcd) errHandler(err error) {
 	select {
 	case <-e.Server.StoppingNotify():
-		// The server stopped itself, and with it its gRPC servers.
+		// The server stopped, and with it the servers of its clients.
+		if err != nil {
+			e.GetLogger().Info("stopped serving", zap.Error(err))
+		}
 		return
 	default:
 	}

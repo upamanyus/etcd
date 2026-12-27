@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/client/pkg/v3/testutil"
 	"go.etcd.io/etcd/client/pkg/v3/transport"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -453,5 +454,71 @@ func TestEmbedEtcdStopDuringBootstrapping(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Error("timeout in bootstrapping etcd")
+	}
+}
+
+func TestEmbedEtcdSelfStopStalledWatchSecure(t *testing.T) { testEmbedEtcdStalledWatch(t, true, false) }
+func TestEmbedEtcdSelfStopStalledWatchInsecure(t *testing.T) {
+	testEmbedEtcdStalledWatch(t, false, false)
+}
+func TestEmbedEtcdCloseStalledWatchSecure(t *testing.T) { testEmbedEtcdStalledWatch(t, true, true) }
+
+// testEmbedEtcdStalledWatch ensures that a client which does not read its watch
+// does not hold up the stop of the server, by itself or by closing the Etcd.
+// With TLS, the gRPC server serves connections of an http.Server.
+func testEmbedEtcdStalledWatch(t *testing.T, secure, closeEtcd bool) {
+	testutil.SkipTestIfShortMode(t, "Cannot start embedded cluster in --short tests")
+
+	cfg := embed.NewConfig()
+	if secure {
+		cfg.ClientTLSInfo = testTLSInfo
+		cfg.PeerTLSInfo = testTLSInfo
+	}
+	urls := newEmbedURLs(secure, 2)
+	setupEmbedCfg(cfg, []url.URL{urls[0]}, []url.URL{urls[1]})
+	cfg.Dir = filepath.Join(t.TempDir(), "embed-etcd")
+	e, err := embed.StartEtcd(cfg)
+	require.NoError(t, err)
+	<-e.Server.ReadyNotify()
+
+	clientCfg := clientv3.Config{Endpoints: []string{urls[0].String()}}
+	if secure {
+		clientCfg.TLS, err = testTLSInfo.ClientConfig()
+		require.NoError(t, err)
+	}
+	cli, err := integration.NewClient(t, clientCfg)
+	require.NoError(t, err)
+	defer cli.Close()
+	ws, err := pb.NewWatchClient(cli.ActiveConnection()).Watch(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, ws.Send(&pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: &pb.WatchCreateRequest{Key: []byte("big")}}}))
+	val := string(make([]byte, 1<<20))
+	for i := 0; i < 40; i++ {
+		_, err = cli.Put(t.Context(), "big", val)
+		require.NoError(t, err)
+	}
+	time.Sleep(time.Second)
+
+	donec := make(chan struct{})
+	go func() {
+		defer close(donec)
+		if closeEtcd {
+			e.Close()
+			return
+		}
+		e.Server.HardStop()
+	}()
+	select {
+	case <-donec:
+	case <-time.After(20 * time.Second):
+		t.Fatal("took too long to stop the server")
+	}
+	if !closeEtcd {
+		select {
+		case err := <-e.Err():
+			t.Fatalf("the stop was reported as a failure to serve: %v", err)
+		default:
+		}
+		e.Close()
 	}
 }

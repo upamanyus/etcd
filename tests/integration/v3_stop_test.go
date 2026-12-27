@@ -330,7 +330,7 @@ func TestV3HTTPOnStoppedServer(t *testing.T) {
 		{http.MethodGet, "/readyz/data_corruption", "", http.StatusOK, http.StatusOK},
 		{http.MethodGet, "/readyz/non_learner", "", http.StatusOK, http.StatusOK},
 		{http.MethodGet, "/version", "", http.StatusOK, http.StatusOK},
-		{http.MethodGet, etcdserver.PeerHashKVPath, "{}", http.StatusOK, http.StatusBadRequest},
+		{http.MethodGet, etcdserver.PeerHashKVPath, "{}", http.StatusOK, http.StatusServiceUnavailable},
 		{http.MethodPost, "/members/promote/1", "", http.StatusNotFound, http.StatusInternalServerError},
 	}
 	for _, tt := range tests {

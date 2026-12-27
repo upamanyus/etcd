@@ -550,6 +550,10 @@ func (h *hashKVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash, rev, err := h.hashByRev(req.Revision)
+	if errors.Is(err, serrors.ErrStopped) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		h.lg.Warn(
 			"failed to get hashKV",

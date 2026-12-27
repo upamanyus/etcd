@@ -268,6 +268,11 @@ func (sctx *serveCtx) serve(
 				ErrorLog:          logger, // do not log user error
 			}
 			configureHTTPServer(srv, s.Cfg)
+			if grpcEnabled {
+				// srv owns the connections of gs, which waits for its handlers when s stops:
+				// close them, or a client that does not read its stream holds up the stop.
+				s.StopServing(func() { srv.Close() })
+			}
 		}
 
 		if onlyGRPC {
