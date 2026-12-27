@@ -90,6 +90,9 @@ type maintenanceServer struct {
 
 	healthNotifier notifier
 
+	// snapshots holds an element for each snapshot being copied.
+	snapshots chan struct{}
+
 	// we want compile errors if new methods are added
 	pb.UnsafeMaintenanceServer
 }
@@ -109,6 +112,7 @@ func NewMaintenanceServer(s *etcdserver.EtcdServer, healthNotifier notifier) pb.
 		vs:             etcdserver.NewServerVersionAdapter(s),
 		healthNotifier: healthNotifier,
 		cg:             s,
+		snapshots:      make(chan struct{}, maxConcurrentSnapshots),
 	}
 	if srv.lg == nil {
 		srv.lg = zap.NewNop()
@@ -137,7 +141,17 @@ func (ms *maintenanceServer) Defragment(ctx context.Context, sr *pb.DefragmentRe
 // big enough size to hold >1 OS pages in the buffer
 const snapshotSendBufferSize = 32 * 1024
 
+// maxConcurrentSnapshots is the number of snapshots a member copies at once.
+// A copy that waits for the disk holds an operating system thread, and the Go
+// runtime exits a process that needs more than 10,000 of them.
+const maxConcurrentSnapshots = 64
+
 func (ms *maintenanceServer) Snapshot(sr *pb.SnapshotRequest, srv pb.Maintenance_SnapshotServer) error {
+	select {
+	case ms.snapshots <- struct{}{}:
+	default:
+		return togRPCError(errors.ErrTooManyRequests)
+	}
 	ver := schema.ReadStorageVersion(ms.bg.Backend().ReadTx())
 	storageVersion := ""
 	if ver != nil {
@@ -153,6 +167,8 @@ func (ms *maintenanceServer) Snapshot(sr *pb.SnapshotRequest, srv pb.Maintenance
 		if err := snap.Close(); err != nil {
 			ms.lg.Warn("failed to close snapshot", zap.Error(err))
 		}
+		// The copy can outlive the handler, so only its end makes room for another.
+		<-ms.snapshots
 		pw.Close()
 	}()
 
