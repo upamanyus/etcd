@@ -16,7 +16,6 @@ package etcdserver
 
 import (
 	"context"
-	"net/http"
 
 	"go.etcd.io/etcd/server/v3/etcdserver/errors"
 )
@@ -36,29 +35,35 @@ func (s *EtcdServer) attach() bool {
 	return true
 }
 
-// StopServing registers f, which stops a front end that serves requests from s
-// and returns once none of its request handlers runs. The server calls f when
-// it stops, before it closes the store and the backend.
-func (s *EtcdServer) StopServing(f func()) {
-	s.GoAttach(func() {
-		<-s.stopping
-		f()
-	})
+// Attach makes stopping the server wait until detach is called before it closes
+// the store and the backend, and cancels the returned context then. It fails if
+// the server is stopping. It is for HTTP handlers, around their reads: a gRPC
+// server is registered as a whole, with StopServing. Start must have been called.
+func (s *EtcdServer) Attach(ctx context.Context) (_ context.Context, detach func(), err error) {
+	if !s.attach() {
+		return nil, nil, errors.ErrStopped
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	unlink := context.AfterFunc(s.ctx, cancel)
+	return ctx, func() {
+		unlink()
+		cancel()
+		s.wg.Done()
+	}, nil
 }
 
-// TrackHandler returns h as a handler whose requests the server waits for when
-// it stops. It cancels their contexts, and refuses requests from then on. Do not
-// use it for handlers that may block on the client.
-func (s *EtcdServer) TrackHandler(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.attach() {
-			http.Error(w, errors.ErrStopped.Error(), http.StatusServiceUnavailable)
-			return
-		}
+// StopServing registers f, which stops a front end that serves requests from s
+// and returns once none of its request handlers runs. The server calls f when
+// it stops, before it closes the store and the backend. If it is stopping
+// already, StopServing calls f itself.
+func (s *EtcdServer) StopServing(f func()) {
+	if !s.attach() {
+		f()
+		return
+	}
+	go func() {
 		defer s.wg.Done()
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		defer context.AfterFunc(s.ctx, cancel)()
-		h.ServeHTTP(w, r.WithContext(ctx))
-	})
+		<-s.stopping
+		f()
+	}()
 }

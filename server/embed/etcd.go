@@ -771,7 +771,6 @@ func (e *Etcd) serveClients() {
 	etcdhttp.HandleVersion(mux, e.Server)
 	etcdhttp.HandleMetrics(mux)
 	etcdhttp.HandleHealth(e.cfg.logger, mux, e.Server)
-	handler := e.Server.TrackHandler(mux)
 
 	var gopts []grpc.ServerOption
 	if e.cfg.GRPCKeepAliveMinTime > time.Duration(0) {
@@ -800,7 +799,7 @@ func (e *Etcd) serveClients() {
 	for _, sctx := range e.sctxs {
 		s := sctx
 		e.startHandler(func() error {
-			return s.serve(e.Server, &e.cfg.ClientTLSInfo, handler, e.errHandler, e.grpcGatewayDial(splitHTTP), splitHTTP, gopts...)
+			return s.serve(e.Server, &e.cfg.ClientTLSInfo, mux, e.errHandler, e.grpcGatewayDial(splitHTTP), splitHTTP, gopts...)
 		})
 	}
 }

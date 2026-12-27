@@ -326,6 +326,7 @@ func NewServer(cfg config.ServerConfig) (srv *EtcdServer, err error) {
 	heartbeat := time.Duration(cfg.TickMs) * time.Millisecond
 	srv = &EtcdServer{
 		readych:               make(chan struct{}),
+		stopping:              make(chan struct{}, 1),
 		Cfg:                   cfg,
 		lgMu:                  new(sync.RWMutex),
 		lg:                    cfg.Logger,
@@ -584,7 +585,9 @@ func (s *EtcdServer) start() {
 	s.applyWait = wait.NewTimeList()
 	s.done = make(chan struct{})
 	s.stop = make(chan struct{})
-	s.stopping = make(chan struct{}, 1)
+	if s.stopping == nil { // in tests
+		s.stopping = make(chan struct{}, 1)
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.read = read.NewRead(s, &s.r)
 	s.leaderChanged = notify.NewNotifier()
@@ -2257,11 +2260,17 @@ func (s *EtcdServer) ClusterVersion() *semver.Version {
 }
 
 func (s *EtcdServer) StorageVersion() *semver.Version {
-	// Called by request handlers, HTTP ones included: see TrackHandler.
+	// Called by HTTP handlers, which the server does not wait for otherwise.
 	if !s.attach() {
 		return nil
 	}
 	defer s.wg.Done()
+	return s.storageVersion()
+}
+
+// storageVersion is StorageVersion for callers that the server waits for when it
+// stops.
+func (s *EtcdServer) storageVersion() *semver.Version {
 	// `applySnapshot` sets a new backend instance, so we need to acquire the bemu lock.
 	s.bemu.RLock()
 	defer s.bemu.RUnlock()

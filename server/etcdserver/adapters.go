@@ -70,7 +70,7 @@ func (s *serverVersionAdapter) GetMembersVersions() map[string]*version.Versions
 }
 
 func (s *serverVersionAdapter) GetStorageVersion() *semver.Version {
-	return s.StorageVersion()
+	return s.storageVersion()
 }
 
 func (s *serverVersionAdapter) UpdateStorageVersion(target semver.Version) error {

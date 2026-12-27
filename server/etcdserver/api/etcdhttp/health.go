@@ -53,6 +53,7 @@ type ServerHealth interface {
 	Config() config.ServerConfig
 	AuthStore() auth.AuthStore
 	IsLearner() bool
+	Attach(context.Context) (_ context.Context, detach func(), err error)
 }
 
 // HandleHealth registers metrics and health handlers. it checks health by using v3 range request
@@ -221,7 +222,7 @@ func checkAPI(ctx context.Context, lg *zap.Logger, srv ServerHealth, serializabl
 	cfg := srv.Config()
 	ctx = srv.AuthStore().WithRoot(ctx)
 	cctx, cancel := context.WithTimeout(ctx, cfg.ReqTimeout())
-	_, err := srv.Range(cctx, &pb.RangeRequest{KeysOnly: true, Limit: 1, Serializable: serializable})
+	err := checkRange(cctx, srv, serializable)
 	cancel()
 	if err != nil {
 		h.Health = "false"
@@ -432,9 +433,20 @@ func activeAlarmCheck(srv ServerHealth, at pb.AlarmType) func(context.Context) e
 func readCheck(srv ServerHealth, serializable bool) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		ctx = srv.AuthStore().WithRoot(ctx)
-		_, err := srv.Range(ctx, &pb.RangeRequest{KeysOnly: true, Limit: 1, Serializable: serializable})
+		return checkRange(ctx, srv, serializable)
+	}
+}
+
+// checkRange checks that the server can read its store. A server that stops waits
+// for the read, which it cancels, but not for the client to take the answer.
+func checkRange(ctx context.Context, srv ServerHealth, serializable bool) error {
+	ctx, detach, err := srv.Attach(ctx)
+	if err != nil {
 		return err
 	}
+	defer detach()
+	_, err = srv.Range(ctx, &pb.RangeRequest{KeysOnly: true, Limit: 1, Serializable: serializable})
+	return err
 }
 
 func learnerCheck(srv ServerHealth) func(ctx context.Context) error {
