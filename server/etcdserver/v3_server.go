@@ -401,7 +401,12 @@ func (s *EtcdServer) Compact(ctx context.Context, r *pb.CompactionRequest) (*pb.
 		trace.InsertStep(0, applyStart, "process raft request")
 	}
 	if r.Physical && result != nil && result.Physc != nil {
-		<-result.Physc
+		select {
+		case <-result.Physc:
+		case <-s.stopping:
+			// The store resumes the compaction when it is next opened.
+			return nil, errors.ErrStopped
+		}
 		// The compaction is done deleting keys; the hash is now settled
 		// but the data is not necessarily committed. If there's a crash,
 		// the hash may revert to a hash prior to compaction completing

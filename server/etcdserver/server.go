@@ -2257,6 +2257,11 @@ func (s *EtcdServer) ClusterVersion() *semver.Version {
 }
 
 func (s *EtcdServer) StorageVersion() *semver.Version {
+	// Called by request handlers, HTTP ones included: see TrackHandler.
+	if !s.attach() {
+		return nil
+	}
+	defer s.wg.Done()
 	// `applySnapshot` sets a new backend instance, so we need to acquire the bemu lock.
 	s.bemu.RLock()
 	defer s.bemu.RUnlock()
@@ -2473,18 +2478,11 @@ func (s *EtcdServer) restoreAlarms() error {
 // the etcdserver waitgroup.
 // The passed function should interrupt on s.StoppingNotify().
 func (s *EtcdServer) GoAttach(f func()) {
-	s.wgMu.RLock() // this blocks with ongoing close(s.stopping)
-	defer s.wgMu.RUnlock()
-	select {
-	case <-s.stopping:
+	if !s.attach() {
 		lg := s.Logger()
 		lg.Warn("server has stopped; skipping GoAttach")
 		return
-	default:
 	}
-
-	// now safe to add since waitgroup wait has not started yet
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		f()

@@ -75,7 +75,10 @@ func Server(s *etcdserver.EtcdServer, tls *tls.Config, interceptor grpc.UnarySer
 	opts = append(opts, grpc.MaxSendMsgSize(maxSendBytes))
 	opts = append(opts, grpc.MaxConcurrentStreams(s.Cfg.MaxConcurrentStreams))
 
+	// The handlers read the store and the backend, which s closes when it stops.
+	opts = append(opts, grpc.WaitForHandlers(true))
 	grpcServer := grpc.NewServer(append(opts, gopts...)...)
+	s.StopServing(grpcServer.Stop)
 
 	pb.RegisterKVServer(grpcServer, NewQuotaKVServer(s))
 	pb.RegisterWatchServer(grpcServer, NewWatchServer(s))
