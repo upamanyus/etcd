@@ -517,7 +517,7 @@ type hashKVHandler struct {
 }
 
 func (s *EtcdServer) HashKVHandler() http.Handler {
-	return &hashKVHandler{lg: s.Logger(), server: s}
+	return s.TrackHandler(&hashKVHandler{lg: s.Logger(), server: s})
 }
 
 func (h *hashKVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
