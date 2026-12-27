@@ -36,6 +36,7 @@ import (
 	"go.etcd.io/etcd/api/v3/authpb"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	serrors "go.etcd.io/etcd/server/v3/etcdserver/errors"
 )
 
 var _ AuthStore = (*authStore)(nil)
@@ -251,8 +252,10 @@ type authStore struct {
 	enabledMu sync.RWMutex
 
 	// beMu guards be against the permission checks, which run outside
-	// the apply loop, while Recover replaces it.
-	beMu sync.RWMutex
+	// the apply loop, while Recover replaces it. closed is set once the server
+	// is about to close be: the checks fail from then on.
+	beMu   sync.RWMutex
+	closed bool
 
 	// rangePermCache needs to be protected by rangePermCacheMu
 	// rangePermCacheMu needs to be write locked only in initialization phase or configuration changes
@@ -325,6 +328,10 @@ func (as *authStore) AuthDisable() {
 }
 
 func (as *authStore) Close() error {
+	as.beMu.Lock()
+	as.closed = true
+	as.beMu.Unlock()
+
 	as.enabledMu.Lock()
 	defer as.enabledMu.Unlock()
 	if !as.enabled {
@@ -371,7 +378,10 @@ func (as *authStore) CheckPassword(username, password string) (uint64, error) {
 	// CompareHashAndPassword is very expensive, so we use closures
 	// to avoid putting it in the critical section of the tx lock.
 	revision, err := func() (uint64, error) {
-		tx := as.lockedReadTx()
+		tx, err := as.lockedReadTx()
+		if err != nil {
+			return 0, err
+		}
 		defer tx.RUnlock()
 
 		user = tx.UnsafeGetUser(username)
@@ -885,7 +895,10 @@ func (as *authStore) isOpPermitted(userName string, revision uint64, key, rangeE
 		return ErrAuthOldRevision
 	}
 
-	tx := as.lockedReadTx()
+	tx, err := as.lockedReadTx()
+	if err != nil {
+		return err
+	}
 	defer tx.RUnlock()
 
 	user := tx.UnsafeGetUser(userName)
@@ -926,7 +939,10 @@ func (as *authStore) IsAdminPermitted(authInfo *AuthInfo) error {
 		return ErrUserEmpty
 	}
 
-	tx := as.lockedReadTx()
+	tx, err := as.lockedReadTx()
+	if err != nil {
+		return err
+	}
 	defer tx.RUnlock()
 	u := tx.UnsafeGetUser(authInfo.Username)
 
@@ -944,12 +960,16 @@ func (as *authStore) IsAdminPermitted(authInfo *AuthInfo) error {
 // lockedReadTx returns a read transaction of the current backend, locked
 // before Recover can replace that backend: the server closes a replaced
 // backend only after Recover, and closing waits for read transactions to unlock.
-func (as *authStore) lockedReadTx() AuthReadTx {
+// After Close it fails with ErrStopped: the server closes the backend next.
+func (as *authStore) lockedReadTx() (AuthReadTx, error) {
 	as.beMu.RLock()
 	defer as.beMu.RUnlock()
+	if as.closed {
+		return nil, serrors.ErrStopped
+	}
 	tx := as.be.ReadTx()
 	tx.RLock()
-	return tx
+	return tx, nil
 }
 
 func (as *authStore) IsAuthEnabled() bool {

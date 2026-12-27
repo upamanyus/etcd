@@ -285,6 +285,93 @@ func testEmbedEtcdServerStop(t *testing.T, secure bool) {
 	}
 }
 
+// TestEmbedEtcdHealthAfterServerStop asks for the health of a server that stopped
+// by itself at the metrics URL: the check should fail, and not panic.
+func TestEmbedEtcdHealthAfterServerStop(t *testing.T) {
+	testutil.SkipTestIfShortMode(t, "Cannot start embedded cluster in --short tests")
+
+	cfg := embed.NewConfig()
+	urls := newEmbedURLs(false, 3)
+	setupEmbedCfg(cfg, []url.URL{urls[0]}, []url.URL{urls[1]})
+	cfg.ListenMetricsUrls = []url.URL{urls[2]}
+	cfg.AuthToken = "jwt,pub-key=../../fixtures/server.crt,priv-key=../../fixtures/server.key.insecure,sign-method=RS256,ttl=60s"
+	cfg.Dir = filepath.Join(t.TempDir(), "embed-etcd")
+	e, err := embed.StartEtcd(cfg)
+	require.NoError(t, err)
+	defer e.Close()
+	<-e.Server.ReadyNotify()
+
+	cli, err := integration.NewClient(t, clientv3.Config{Endpoints: []string{urls[0].String()}})
+	require.NoError(t, err)
+	defer cli.Close()
+	_, err = cli.UserAdd(t.Context(), "root", "123")
+	require.NoError(t, err)
+	_, err = cli.UserGrantRole(t.Context(), "root", "root")
+	require.NoError(t, err)
+	_, err = cli.AuthEnable(t.Context())
+	require.NoError(t, err)
+
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", urls[2].Host)
+		},
+	}
+	defer tr.CloseIdleConnections()
+	hc := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	health := func() int {
+		resp, herr := hc.Get("http://localhost/health?serializable=true")
+		require.NoError(t, herr)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	require.Equal(t, http.StatusOK, health())
+	e.Server.HardStop()
+	require.Equal(t, http.StatusServiceUnavailable, health())
+}
+
+// TestEmbedEtcdServerStopUnreadMetrics ensures that clients which do not read
+// the metrics they ask for do not hold up the server's stop.
+func TestEmbedEtcdServerStopUnreadMetrics(t *testing.T) {
+	testutil.SkipTestIfShortMode(t, "Cannot start embedded cluster in --short tests")
+
+	cfg := embed.NewConfig()
+	urls := newEmbedURLs(false, 2)
+	setupEmbedCfg(cfg, []url.URL{urls[0]}, []url.URL{urls[1]})
+	cfg.Dir = filepath.Join(t.TempDir(), "embed-etcd")
+	e, err := embed.StartEtcd(cfg)
+	require.NoError(t, err)
+	defer e.Close()
+	<-e.Server.ReadyNotify()
+
+	// Read a different part of the answers on each connection, so that some
+	// handlers are blocked in a write, and not only the server around them.
+	for i := 0; i < 32; i++ {
+		conn, derr := net.Dial("unix", urls[0].Host)
+		require.NoError(t, derr)
+		defer conn.Close()
+		go func() {
+			for j := 0; j < 100; j++ {
+				if _, werr := io.WriteString(conn, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n"); werr != nil {
+					return
+				}
+			}
+		}()
+		_, err = io.ReadFull(conn, make([]byte, 1+i*8192))
+		require.NoError(t, err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	donec := make(chan struct{})
+	go func() {
+		e.Server.HardStop()
+		close(donec)
+	}()
+	select {
+	case <-donec:
+	case <-time.After(10 * time.Second):
+		t.Fatal("took too long to stop the server")
+	}
+}
+
 func newEmbedURLs(secure bool, n int) (urls []url.URL) {
 	scheme := "unix"
 	if secure {

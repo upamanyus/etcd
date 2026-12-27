@@ -18,15 +18,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"google.golang.org/grpc"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.etcd.io/etcd/server/v3/etcdserver"
+	"go.etcd.io/etcd/server/v3/etcdserver/api/etcdhttp"
+	"go.etcd.io/etcd/server/v3/etcdserver/api/v3rpc"
 	"go.etcd.io/etcd/tests/v3/framework/integration"
 )
 
@@ -225,4 +236,196 @@ func TestV3SerializableReadsOnRemovedMember(t *testing.T) {
 	target.Client.Close()
 	target.Terminate(t)
 	clus.Members = clus.Members[:2]
+}
+
+// TestV3StopDuringLeaseKeepAlive stops a server during lease renewals. The
+// goroutine that renews a lease outlives its request handler: its permission
+// check should fail once the server has closed the backend, not crash the process.
+func TestV3StopDuringLeaseKeepAlive(t *testing.T) {
+	integration.BeforeTest(t)
+	clus := integration.NewCluster(t, &integration.ClusterConfig{Size: 1, AuthToken: integration.DefaultTokenJWT})
+	defer clus.Terminate(t)
+	m := clus.Members[0]
+
+	// Hold the renewals before their permission checks, in a log call, until the
+	// server has stopped.
+	var hold atomic.Bool
+	var held atomic.Int64
+	m.Stop(t)
+	m.Logger = m.Logger.WithOptions(zap.WrapCore(func(c zapcore.Core) zapcore.Core {
+		return zapcore.NewTee(c, logHook(func(msg string) {
+			if hold.Load() && strings.HasPrefix(msg, "The member is active") {
+				held.Add(1)
+				<-m.Server.StopNotify()
+			}
+		}))
+	}))
+	m.ServerConfig.Logger = m.Logger
+	require.NoError(t, m.Restart(t))
+	clus.WaitLeader(t)
+
+	ctx := t.Context()
+	lease, err := clus.Client(0).Grant(ctx, 3600)
+	require.NoError(t, err)
+	authSetupRoot(t, integration.ToGRPC(clus.Client(0)).Auth)
+	cli, err := integration.NewClient(t, clientv3.Config{Endpoints: clus.Client(0).Endpoints(), Username: "root", Password: "123"})
+	require.NoError(t, err)
+	defer cli.Close()
+	_, err = cli.KeepAliveOnce(ctx, lease.ID)
+	require.NoError(t, err)
+
+	hold.Store(true)
+	for i := 0; i < 16; i++ {
+		go cli.KeepAliveOnce(ctx, lease.ID)
+	}
+	require.Eventually(t, func() bool { return held.Load() > 0 }, 10*time.Second, 10*time.Millisecond)
+	stopIn(t, m, 10*time.Second)
+	time.Sleep(500 * time.Millisecond) // the renewals go on
+}
+
+// logHook is a log core that calls itself with each message.
+type logHook func(msg string)
+
+func (h logHook) Enabled(zapcore.Level) bool        { return true }
+func (h logHook) With([]zapcore.Field) zapcore.Core { return h }
+func (h logHook) Check(e zapcore.Entry, c *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	return c.AddCore(e, h)
+}
+func (h logHook) Write(e zapcore.Entry, _ []zapcore.Field) error { h(e.Message); return nil }
+func (h logHook) Sync() error                                    { return nil }
+
+// TestV3HTTPOnStoppedServer sends a stopped server the HTTP requests that read
+// the backend. They should fail, and the health checks that read nothing should
+// not.
+func TestV3HTTPOnStoppedServer(t *testing.T) {
+	integration.BeforeTest(t)
+	clus := integration.NewCluster(t, &integration.ClusterConfig{Size: 1, AuthToken: integration.DefaultTokenJWT})
+	defer clus.Terminate(t)
+	m := clus.Members[0]
+	auth := integration.ToGRPC(clus.Client(0)).Auth
+	authSetupRoot(t, auth)
+	r, err := auth.Authenticate(t.Context(), &pb.AuthenticateRequest{Name: "root", Password: "123"})
+	require.NoError(t, err)
+
+	mux := http.NewServeMux()
+	etcdhttp.HandleHealth(zap.NewNop(), mux, m.Server)
+	mux.Handle("/", etcdhttp.NewPeerHandler(zap.NewNop(), m.Server))
+	do := func(method, path, body string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", r.Token)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w.Code
+	}
+	tests := []struct {
+		method, path, body string
+		running, stopped   int
+	}{
+		{http.MethodGet, "/health", "", http.StatusOK, http.StatusServiceUnavailable},
+		{http.MethodGet, "/health?serializable=true", "", http.StatusOK, http.StatusServiceUnavailable},
+		{http.MethodGet, "/livez", "", http.StatusOK, http.StatusServiceUnavailable},
+		{http.MethodGet, "/readyz", "", http.StatusOK, http.StatusServiceUnavailable},
+		{http.MethodGet, "/readyz/serializable_read", "", http.StatusOK, http.StatusServiceUnavailable},
+		{http.MethodGet, "/readyz/linearizable_read", "", http.StatusOK, http.StatusServiceUnavailable},
+		{http.MethodGet, "/readyz/data_corruption", "", http.StatusOK, http.StatusOK},
+		{http.MethodGet, "/readyz/non_learner", "", http.StatusOK, http.StatusOK},
+		{http.MethodGet, "/version", "", http.StatusOK, http.StatusOK},
+		{http.MethodGet, etcdserver.PeerHashKVPath, "{}", http.StatusOK, http.StatusBadRequest},
+		{http.MethodPost, "/members/promote/1", "", http.StatusNotFound, http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		require.Equal(t, tt.running, do(tt.method, tt.path, tt.body), tt.path)
+	}
+	stopIn(t, m, 10*time.Second)
+	for _, tt := range tests {
+		require.NotPanics(t, func() {
+			require.Equal(t, tt.stopped, do(tt.method, tt.path, tt.body), tt.path)
+		}, tt.path)
+	}
+}
+
+// TestV3StopDuringHealthCheck ensures that a health check that waits for a
+// quorum does not hold up the server's stop.
+func TestV3StopDuringHealthCheck(t *testing.T) {
+	integration.BeforeTest(t)
+	clus := integration.NewCluster(t, &integration.ClusterConfig{Size: 3})
+	defer clus.Terminate(t)
+	m := clus.Members[0]
+	mux := http.NewServeMux()
+	etcdhttp.HandleHealth(zap.NewNop(), mux, m.Server)
+	clus.Members[1].Stop(t)
+	clus.Members[2].Stop(t)
+
+	codes := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/readyz/linearizable_read", nil))
+		codes <- w.Code
+	}()
+	time.Sleep(200 * time.Millisecond)
+	require.Empty(t, codes, "the health check did not wait")
+	stopIn(t, m, 2*time.Second)
+	select {
+	case code := <-codes:
+		require.Equal(t, http.StatusServiceUnavailable, code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the health check did not end")
+	}
+}
+
+// TestV3StopWithStalledPeerRequest ensures that a peer which does not send the
+// body of its hash request does not hold up the server's stop.
+func TestV3StopWithStalledPeerRequest(t *testing.T) {
+	integration.BeforeTest(t)
+	clus := integration.NewCluster(t, &integration.ClusterConfig{Size: 1})
+	defer clus.Terminate(t)
+	m := clus.Members[0]
+	srv := httptest.NewServer(etcdhttp.NewPeerHandler(zap.NewNop(), m.Server))
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n", etcdserver.PeerHashKVPath)
+	require.NoError(t, err)
+	time.Sleep(300 * time.Millisecond)
+	stopIn(t, m, 10*time.Second)
+}
+
+// TestV3StopServingOrder creates gRPC servers for an etcd server that has not
+// started, or is stopped: they should be stopped with it.
+func TestV3StopServingOrder(t *testing.T) {
+	integration.BeforeTest(t)
+	clus := integration.NewCluster(t, &integration.ClusterConfig{Size: 1})
+	defer clus.Terminate(t)
+	m := clus.Members[0]
+	m.Stop(t)
+	// serve serves gs and returns a function that checks that it was stopped.
+	serve := func(gs *grpc.Server) (requireStopped func()) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		donec := make(chan struct{})
+		go func() {
+			gs.Serve(l)
+			close(donec)
+		}()
+		return func() {
+			select {
+			case <-donec:
+			case <-time.After(5 * time.Second):
+				t.Error("the gRPC server was not stopped")
+				gs.Stop()
+			}
+		}
+	}
+
+	var err error
+	m.Server, err = etcdserver.NewServer(m.ServerConfig)
+	require.NoError(t, err)
+	requireStopped := serve(v3rpc.Server(m.Server, nil, nil))
+	m.Server.Start()
+	<-m.Server.ReadyNotify()
+	stopIn(t, m, 10*time.Second)
+	requireStopped()
+
+	serve(v3rpc.Server(m.Server, nil, nil))()
 }
