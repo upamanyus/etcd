@@ -34,6 +34,7 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"go.etcd.io/etcd/client/pkg/v3/types"
 	"go.etcd.io/etcd/server/v3/etcdserver/api/rafthttp"
+	serrors "go.etcd.io/etcd/server/v3/etcdserver/errors"
 	"go.etcd.io/etcd/server/v3/storage/mvcc"
 )
 
@@ -548,7 +549,11 @@ func (h *hashKVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error unmarshalling request", http.StatusBadRequest)
 		return
 	}
-	hash, rev, err := h.server.KV().HashStorage().HashByRev(req.Revision)
+	hash, rev, err := h.hashByRev(req.Revision)
+	if errors.Is(err, serrors.ErrStopped) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		h.lg.Warn(
 			"failed to get hashKV",
@@ -574,6 +579,16 @@ func (h *hashKVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Etcd-Cluster-ID", h.server.Cluster().ID().String())
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(respBytes)
+}
+
+// hashByRev hashes the store. The server waits for it when it stops, but not for
+// the peer, which may be slow to send the request or to read the response.
+func (h *hashKVHandler) hashByRev(rev int64) (mvcc.KeyValueHash, int64, error) {
+	if !h.server.attach() {
+		return mvcc.KeyValueHash{}, 0, serrors.ErrStopped
+	}
+	defer h.server.wg.Done()
+	return h.server.KV().HashStorage().HashByRev(rev)
 }
 
 // HashByRev fetch hash of kv store at the given rev via http call to the given url
