@@ -37,13 +37,18 @@ import (
 )
 
 // TestTransportStopEndsSnapshotReceive checks that Stop ends a snapshot that is
-// still being received: it returns soon, whether the sender has stalled or goes
-// on sending, and the receive no longer writes to the snapshot directory.
+// still being received: it returns, whether the sender has stalled or goes on
+// sending, and the receive no longer writes to the snapshot directory. A stalled
+// sender is ended by the read timeout that peer listeners set.
 func TestTransportStopEndsSnapshotReceive(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		for _, peerListener := range []bool{false, true} {
 			for _, active := range []bool{false, true} {
+				if !peerListener && !active {
+					continue // no read timeout: nothing ends a stalled sender
+				}
 				t.Run(fmt.Sprintf("http2=%v,peerListener=%v,active=%v", http2, peerListener, active), func(t *testing.T) {
+					t.Parallel()
 					testTransportStopEndsSnapshotReceive(t, http2, peerListener, active)
 				})
 			}
@@ -139,7 +144,7 @@ func testTransportStopEndsSnapshotReceive(t *testing.T, http2, peerListener, act
 	go func() { tr.Stop(); close(stopped) }()
 	select {
 	case <-stopped:
-	// one read that begins as Stop is called may last ConnReadTimeout
+	// a read from a stalled sender lasts ConnReadTimeout
 	case <-time.After(ConnReadTimeout + 5*time.Second):
 		t.Fatal("Stop waits for the sender")
 	}

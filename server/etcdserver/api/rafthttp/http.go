@@ -226,7 +226,7 @@ func (h *snapshotHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	end, ok := h.receives.begin(w)
+	end, ok := h.receives.begin()
 	if !ok {
 		http.Error(w, "server stopped", http.StatusServiceUnavailable)
 		snapshotReceiveFailures.WithLabelValues(unknownSnapshotSender).Inc()

@@ -142,28 +142,18 @@ type snapshotReceives struct {
 	mu      sync.Mutex
 	wg      sync.WaitGroup
 	stopped bool // never reset: a member that starts again has a new Transport
-	running map[*http.ResponseController]struct{}
 }
 
-// begin registers the receive that answers on w. It returns false after stop.
-func (s *snapshotReceives) begin(w http.ResponseWriter) (end func(), ok bool) {
+// begin registers a receive, which calls end when it is done. It returns false
+// after stop.
+func (s *snapshotReceives) begin() (end func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return nil, false
 	}
-	if s.running == nil {
-		s.running = make(map[*http.ResponseController]struct{})
-	}
-	rc := http.NewResponseController(w)
-	s.running[rc] = struct{}{}
 	s.wg.Add(1)
-	return func() {
-		s.mu.Lock()
-		delete(s.running, rc)
-		s.mu.Unlock()
-		s.wg.Done()
-	}, true
+	return s.wg.Done, true
 }
 
 var errReceivesStopped = errors.New("rafthttp: snapshot receives are stopped")
@@ -184,19 +174,14 @@ func (b *receiveBody) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
-// stop refuses new receives, fails the running ones' reads from their senders,
-// and waits for them to return.
-func (s *snapshotReceives) stop(lg *zap.Logger) {
+// stop refuses new receives, fails the running ones' next reads from their
+// senders, and waits for them to return. A read that is already blocked ends by
+// the read timeout of the peer listener's connections (ConnReadTimeout). stop
+// does not interrupt it by a read deadline: that is the HTTP server's to set, and
+// setting one makes a connection whose Read has failed readable again.
+func (s *snapshotReceives) stop() {
 	s.mu.Lock()
 	s.stopped = true
-	for rc := range s.running {
-		// Wake a read that is already blocked. This alone does not end a
-		// receive: a peer connection sets a new deadline before every read,
-		// so receiveBody fails the reads that follow.
-		if err := rc.SetReadDeadline(time.Now()); err != nil && lg != nil {
-			lg.Warn("failed to interrupt a snapshot receive", zap.Error(err))
-		}
-	}
 	s.mu.Unlock()
 	s.wg.Wait()
 }
@@ -281,7 +266,7 @@ func (t *Transport) Send(msgs []*raftpb.Message) {
 
 func (t *Transport) Stop() {
 	// before taking t.mu, which a receive takes to add its sender as a remote
-	t.snapReceives.stop(t.Logger)
+	t.snapReceives.stop()
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
