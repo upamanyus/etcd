@@ -42,3 +42,17 @@ func TestExactReadCloserShort(t *testing.T) {
 	require.NoErrorf(t, err, "Read expected nil err, got %v", err)
 	require.ErrorIs(t, rc.Close(), ErrShortRead)
 }
+
+// TestExactReadCloserCloseDuringRead checks that Close may run concurrently
+// with Read, as net/http does with a request body. It fails only under -race.
+func TestExactReadCloserCloseDuringRead(t *testing.T) {
+	rc := NewExactReadCloser(&readerNilCloser{bytes.NewBuffer(make([]byte, 64))}, 64)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rc.Read(make([]byte, 16))
+	}()
+	err := rc.Close()
+	<-done
+	require.ErrorIs(t, err, ErrShortRead) // at most 16 of the 64 bytes are read
+}
