@@ -122,25 +122,21 @@ func (t *tokenSimple) genTokenPrefix() (string, error) {
 	return string(ret), nil
 }
 
-func (t *tokenSimple) assignSimpleTokenToUser(username, token string) {
+func (t *tokenSimple) assignSimpleTokenToUser(username, token string) error {
 	t.simpleTokensMu.Lock()
 	defer t.simpleTokensMu.Unlock()
 	if t.simpleTokenKeeper == nil {
-		return
+		return nil
 	}
 
 	_, ok := t.simpleTokens[token]
 	if ok {
-		tokenFingerprint := redactToken(token)
-		t.lg.Panic(
-			"failed to assign already-used simple token to a user",
-			zap.String("user-name", username),
-			zap.String("token-fingerprint", tokenFingerprint),
-		)
+		return errors.New("simple token is already in use")
 	}
 
 	t.simpleTokens[token] = username
 	t.simpleTokenKeeper.addSimpleToken(token)
+	return nil
 }
 
 func (t *tokenSimple) invalidateUser(username string) {
@@ -221,7 +217,9 @@ func (t *tokenSimple) assign(ctx context.Context, username string, rev uint64) (
 	}
 	simpleTokenPrefix := ctx.Value(AuthenticateParamSimpleTokenPrefix{}).(string)
 	token := fmt.Sprintf("%s.%d", simpleTokenPrefix, index)
-	t.assignSimpleTokenToUser(username, token)
+	if err := t.assignSimpleTokenToUser(username, token); err != nil {
+		return "", err
+	}
 
 	return token, nil
 }

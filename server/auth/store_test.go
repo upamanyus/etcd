@@ -15,10 +15,13 @@
 package auth
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -1124,6 +1127,21 @@ func testAuthInfoFromCtxWithRoot(t *testing.T, opts string) {
 	if ai.Username != "root" {
 		t.Errorf("expected user name 'root', got %+v", ai)
 	}
+}
+
+// TestWithRootPrefixCollision draws the same random prefix twice while the first
+// root token is still in use. WithRoot must return its context as it is, not panic.
+func TestWithRootPrefixCollision(t *testing.T) {
+	as, tearDown := setupAuthStore(t)
+	defer tearDown(t)
+	old := rand.Reader
+	rand.Reader = io.MultiReader(bytes.NewReader(bytes.Repeat([]byte{7}, 2*defaultSimpleTokenLength)), old)
+	defer func() { rand.Reader = old }()
+
+	ctx := t.Context()
+	require.NotEqual(t, ctx, as.WithRoot(ctx))
+	require.Equal(t, ctx, as.WithRoot(ctx))
+	require.NotEqual(t, ctx, as.WithRoot(ctx))
 }
 
 func TestUserNoPasswordAdd(t *testing.T) {
