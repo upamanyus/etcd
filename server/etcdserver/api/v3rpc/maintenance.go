@@ -21,6 +21,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/dustin/go-humanize"
 	"go.uber.org/zap"
 
@@ -35,7 +36,6 @@ import (
 	"go.etcd.io/etcd/server/v3/storage"
 	"go.etcd.io/etcd/server/v3/storage/backend"
 	"go.etcd.io/etcd/server/v3/storage/mvcc"
-	"go.etcd.io/etcd/server/v3/storage/schema"
 	"go.etcd.io/raft/v3"
 )
 
@@ -45,6 +45,9 @@ type KVGetter interface {
 
 type BackendGetter interface {
 	Backend() backend.Backend
+	// SnapshotBackend returns the storage version and an open snapshot of the
+	// backend, to be closed by the caller.
+	SnapshotBackend() (*semver.Version, backend.Snapshot)
 }
 
 type Defrager interface {
@@ -152,12 +155,11 @@ func (ms *maintenanceServer) Snapshot(sr *pb.SnapshotRequest, srv pb.Maintenance
 	default:
 		return togRPCError(errors.ErrTooManyRequests)
 	}
-	ver := schema.ReadStorageVersion(ms.bg.Backend().ReadTx())
+	ver, snap := ms.bg.SnapshotBackend()
 	storageVersion := ""
 	if ver != nil {
 		storageVersion = ver.String()
 	}
-	snap := ms.bg.Backend().Snapshot()
 	pr, pw := io.Pipe()
 
 	defer pr.Close()
