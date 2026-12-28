@@ -202,7 +202,8 @@ const unknownSnapshotSender = "UNKNOWN_SNAPSHOT_SENDER"
 //
 // If request sender dies without closing underlying TCP connection,
 // the handler will keep waiting for the request body until TCP keepalive
-// finds out that the connection is broken after several minutes.
+// finds out that the connection is broken after several minutes, or until the
+// transport stops, which ends the receive.
 // This is acceptable because
 // 1. snapshot messages sent through other TCP connections could still be
 // received and processed.
@@ -235,7 +236,8 @@ func (h *snapshotHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	addRemoteFromRequest(h.tr, r)
 
-	dec := &messageDecoder{r: r.Body}
+	body := &receiveBody{r: r.Body, s: h.receives}
+	dec := &messageDecoder{r: body}
 	// This only decodes the raft message envelope; the actual database
 	// snapshot bytes that follow in the body are read separately below
 	// via h.snapshotter.SaveDBFrom and are not subject to this limit.
@@ -286,7 +288,7 @@ func (h *snapshotHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// save incoming database snapshot.
 
-	n, err := h.snapshotter.SaveDBFrom(r.Body, m.Snapshot.Metadata.GetIndex())
+	n, err := h.snapshotter.SaveDBFrom(body, m.Snapshot.Metadata.GetIndex())
 	if err != nil {
 		msg := fmt.Sprintf("failed to save KV snapshot (%v)", err)
 		h.lg.Warn(

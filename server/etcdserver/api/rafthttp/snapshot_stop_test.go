@@ -15,7 +15,10 @@
 package rafthttp
 
 import (
+	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,20 +30,54 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"go.etcd.io/etcd/api/v3/version"
+	"go.etcd.io/etcd/client/pkg/v3/transport"
 	"go.etcd.io/etcd/client/pkg/v3/types"
 	"go.etcd.io/etcd/server/v3/etcdserver/api/snap"
 	"go.etcd.io/raft/v3/raftpb"
 )
 
-// TestTransportStopEndsSnapshotReceive checks that once Stop returns, a
-// snapshot that was still being received can no longer write to the snapshot
-// directory, even if its sender goes on.
+// TestTransportStopEndsSnapshotReceive checks that Stop ends a snapshot that is
+// still being received: it returns soon, whether the sender has stalled or goes
+// on sending, and the receive no longer writes to the snapshot directory.
 func TestTransportStopEndsSnapshotReceive(t *testing.T) {
-	t.Run("http1", func(t *testing.T) { testTransportStopEndsSnapshotReceive(t, false) })
-	t.Run("http2", func(t *testing.T) { testTransportStopEndsSnapshotReceive(t, true) })
+	for _, http2 := range []bool{false, true} {
+		for _, peerListener := range []bool{false, true} {
+			for _, active := range []bool{false, true} {
+				t.Run(fmt.Sprintf("http2=%v,peerListener=%v,active=%v", http2, peerListener, active), func(t *testing.T) {
+					testTransportStopEndsSnapshotReceive(t, http2, peerListener, active)
+				})
+			}
+		}
+	}
 }
 
-func testTransportStopEndsSnapshotReceive(t *testing.T, http2 bool) {
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// pausingListener's connections pause before every read, so that Stop is called
+// between two reads and not during one. The next read then sets a new deadline.
+type pausingListener struct{ net.Listener }
+
+func (l pausingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return pausingConn{c}, nil
+}
+
+type pausingConn struct{ net.Conn }
+
+func (c pausingConn) Read(p []byte) (int, error) {
+	time.Sleep(5 * time.Millisecond)
+	return c.Conn.Read(p)
+}
+
+func testTransportStopEndsSnapshotReceive(t *testing.T, http2, peerListener, active bool) {
 	d := t.TempDir()
 	tr := &Transport{Logger: zaptest.NewLogger(t), ID: types.ID(1), ClusterID: types.ID(1), Raft: &fakeRaft{}}
 	require.NoError(t, tr.Start())
@@ -51,6 +88,13 @@ func testTransportStopEndsSnapshotReceive(t *testing.T, http2 bool) {
 		assert.Equal(t, http2, r.ProtoMajor == 2)
 		h.ServeHTTP(w, r)
 	}))
+	if peerListener {
+		// as embed's peer listeners: every read sets a new deadline
+		srv.Listener.Close()
+		l, err := transport.NewListenerWithOpts("127.0.0.1:0", "http", transport.WithTimeout(ConnReadTimeout, ConnWriteTimeout))
+		require.NoError(t, err)
+		srv.Listener = pausingListener{l}
+	}
 	if http2 {
 		srv.EnableHTTP2 = true
 		srv.StartTLS()
@@ -61,7 +105,9 @@ func testTransportStopEndsSnapshotReceive(t *testing.T, http2 bool) {
 
 	pr, pw := io.Pipe()
 	defer pw.Close()
-	req, err := http.NewRequest(http.MethodPost, srv.URL, pr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, pr)
 	require.NoError(t, err)
 	req.Header.Set("X-Etcd-Cluster-ID", types.ID(1).String())
 	req.Header.Set("X-Server-Version", version.Version)
@@ -84,17 +130,24 @@ func testTransportStopEndsSnapshotReceive(t *testing.T, http2 bool) {
 		return ns
 	}
 	require.Eventually(t, func() bool { return len(names()) == 1 }, 5*time.Second, time.Millisecond)
+	if active {
+		go io.Copy(pw, zeroReader{})
+		time.Sleep(20 * time.Millisecond)
+	}
 
 	stopped := make(chan struct{})
 	go func() { tr.Stop(); close(stopped) }()
 	select {
 	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Stop waits for a sender that has stalled")
+	// one read that begins as Stop is called may last ConnReadTimeout
+	case <-time.After(ConnReadTimeout + 5*time.Second):
+		t.Fatal("Stop waits for the sender")
 	}
 
-	// the sender finishes after Stop
-	go func() { pw.Write([]byte("second half")); pw.Close() }()
+	if !active {
+		// the sender finishes after Stop
+		go func() { pw.Write([]byte("second half")); pw.Close() }()
+	}
 	select {
 	case <-returned:
 	case <-time.After(5 * time.Second):

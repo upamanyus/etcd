@@ -16,6 +16,8 @@ package rafthttp
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -139,7 +141,7 @@ type Transport struct {
 type snapshotReceives struct {
 	mu      sync.Mutex
 	wg      sync.WaitGroup
-	stopped bool
+	stopped bool // never reset: a member that starts again has a new Transport
 	running map[*http.ResponseController]struct{}
 }
 
@@ -164,13 +166,36 @@ func (s *snapshotReceives) begin(w http.ResponseWriter) (end func(), ok bool) {
 	}, true
 }
 
+var errReceivesStopped = errors.New("rafthttp: snapshot receives are stopped")
+
+// receiveBody is the request body of a receive. Its reads fail after stop.
+type receiveBody struct {
+	r io.Reader
+	s *snapshotReceives
+}
+
+func (b *receiveBody) Read(p []byte) (int, error) {
+	b.s.mu.Lock()
+	stopped := b.s.stopped
+	b.s.mu.Unlock()
+	if stopped {
+		return 0, errReceivesStopped
+	}
+	return b.r.Read(p)
+}
+
 // stop refuses new receives, fails the running ones' reads from their senders,
 // and waits for them to return.
-func (s *snapshotReceives) stop() {
+func (s *snapshotReceives) stop(lg *zap.Logger) {
 	s.mu.Lock()
 	s.stopped = true
 	for rc := range s.running {
-		rc.SetReadDeadline(time.Now())
+		// Wake a read that is already blocked. This alone does not end a
+		// receive: a peer connection sets a new deadline before every read,
+		// so receiveBody fails the reads that follow.
+		if err := rc.SetReadDeadline(time.Now()); err != nil && lg != nil {
+			lg.Warn("failed to interrupt a snapshot receive", zap.Error(err))
+		}
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
@@ -256,7 +281,7 @@ func (t *Transport) Send(msgs []*raftpb.Message) {
 
 func (t *Transport) Stop() {
 	// before taking t.mu, which a receive takes to add its sender as a remote
-	t.snapReceives.stop()
+	t.snapReceives.stop(t.Logger)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
