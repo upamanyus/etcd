@@ -174,6 +174,7 @@ type snapshotHandler struct {
 	tr          Transporter
 	r           Raft
 	snapshotter *snap.Snapshotter
+	receives    *snapshotReceives
 
 	localID types.ID
 	cid     types.ID
@@ -185,6 +186,7 @@ func newSnapshotHandler(t *Transport, r Raft, snapshotter *snap.Snapshotter, cid
 		tr:          t,
 		r:           r,
 		snapshotter: snapshotter,
+		receives:    &t.snapReceives,
 		localID:     t.ID,
 		cid:         cid,
 	}
@@ -222,6 +224,14 @@ func (h *snapshotHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		snapshotReceiveFailures.WithLabelValues(unknownSnapshotSender).Inc()
 		return
 	}
+
+	end, ok := h.receives.begin(w)
+	if !ok {
+		http.Error(w, "server stopped", http.StatusServiceUnavailable)
+		snapshotReceiveFailures.WithLabelValues(unknownSnapshotSender).Inc()
+		return
+	}
+	defer end()
 
 	addRemoteFromRequest(h.tr, r)
 

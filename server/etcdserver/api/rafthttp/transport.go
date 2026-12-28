@@ -129,6 +129,51 @@ type Transport struct {
 
 	pipelineProber probing.Prober
 	streamProber   probing.Prober
+
+	snapReceives snapshotReceives
+}
+
+// snapshotReceives tracks the running snapshot receives, so that Stop can end
+// them: a receive writes to the snapshot directory, which the member may use
+// again once it has stopped.
+type snapshotReceives struct {
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	stopped bool
+	running map[*http.ResponseController]struct{}
+}
+
+// begin registers the receive that answers on w. It returns false after stop.
+func (s *snapshotReceives) begin(w http.ResponseWriter) (end func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil, false
+	}
+	if s.running == nil {
+		s.running = make(map[*http.ResponseController]struct{})
+	}
+	rc := http.NewResponseController(w)
+	s.running[rc] = struct{}{}
+	s.wg.Add(1)
+	return func() {
+		s.mu.Lock()
+		delete(s.running, rc)
+		s.mu.Unlock()
+		s.wg.Done()
+	}, true
+}
+
+// stop refuses new receives, fails the running ones' reads from their senders,
+// and waits for them to return.
+func (s *snapshotReceives) stop() {
+	s.mu.Lock()
+	s.stopped = true
+	for rc := range s.running {
+		rc.SetReadDeadline(time.Now())
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
 }
 
 func (t *Transport) Start() error {
@@ -210,6 +255,9 @@ func (t *Transport) Send(msgs []*raftpb.Message) {
 }
 
 func (t *Transport) Stop() {
+	// before taking t.mu, which a receive takes to add its sender as a remote
+	t.snapReceives.stop()
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, r := range t.remotes {
