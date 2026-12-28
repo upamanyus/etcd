@@ -16,6 +16,8 @@ package rafthttp
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -129,6 +131,59 @@ type Transport struct {
 
 	pipelineProber probing.Prober
 	streamProber   probing.Prober
+
+	snapReceives snapshotReceives
+}
+
+// snapshotReceives tracks the running snapshot receives, so that Stop can end
+// them: a receive writes to the snapshot directory, which the member may use
+// again once it has stopped.
+type snapshotReceives struct {
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	stopped bool // never reset: a member that starts again has a new Transport
+}
+
+// begin registers a receive, which calls end when it is done. It returns false
+// after stop.
+func (s *snapshotReceives) begin() (end func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil, false
+	}
+	s.wg.Add(1)
+	return s.wg.Done, true
+}
+
+var errReceivesStopped = errors.New("rafthttp: snapshot receives are stopped")
+
+// receiveBody is the request body of a receive. Its reads fail after stop.
+type receiveBody struct {
+	r io.Reader
+	s *snapshotReceives
+}
+
+func (b *receiveBody) Read(p []byte) (int, error) {
+	b.s.mu.Lock()
+	stopped := b.s.stopped
+	b.s.mu.Unlock()
+	if stopped {
+		return 0, errReceivesStopped
+	}
+	return b.r.Read(p)
+}
+
+// stop refuses new receives, fails the running ones' next reads from their
+// senders, and waits for them to return. A read that is already blocked ends by
+// the read timeout of the peer listener's connections (ConnReadTimeout). stop
+// does not interrupt it by a read deadline: that is the HTTP server's to set, and
+// setting one makes a connection whose Read has failed readable again.
+func (s *snapshotReceives) stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	s.wg.Wait()
 }
 
 func (t *Transport) Start() error {
@@ -210,6 +265,9 @@ func (t *Transport) Send(msgs []*raftpb.Message) {
 }
 
 func (t *Transport) Stop() {
+	// before taking t.mu, which a receive takes to add its sender as a remote
+	t.snapReceives.stop()
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, r := range t.remotes {
