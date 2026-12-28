@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 	"google.golang.org/grpc"
@@ -73,6 +74,10 @@ type slowSnapshots struct {
 }
 
 func (s *slowSnapshots) Backend() backend.Backend { return s }
+
+func (s *slowSnapshots) SnapshotBackend() (*semver.Version, backend.Snapshot) {
+	return nil, s.Snapshot()
+}
 
 func (s *slowSnapshots) Snapshot() backend.Snapshot { return &slowSnapshot{s: s} }
 

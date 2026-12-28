@@ -2283,6 +2283,17 @@ func (s *EtcdServer) storageVersion() *semver.Version {
 	return &v
 }
 
+// SnapshotBackend returns the storage version and an open snapshot of the
+// backend, to be closed by the caller.
+func (s *EtcdServer) SnapshotBackend() (*semver.Version, backend.Snapshot) {
+	// `applySnapshot` sets a new backend instance and then closes the old one,
+	// so we need to hold the bemu lock until the snapshot is open.
+	s.bemu.RLock()
+	defer s.bemu.RUnlock()
+	ver := schema.ReadStorageVersion(s.be.ReadTx())
+	return ver, s.be.Snapshot()
+}
+
 // monitorClusterVersions every monitorVersionInterval checks if it's the leader and updates cluster version if needed.
 func (s *EtcdServer) monitorClusterVersions() {
 	lg := s.Logger()
