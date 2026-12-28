@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,14 +44,15 @@ import (
 // sender is ended by the read timeout that peer listeners set.
 func TestTransportStopEndsSnapshotReceive(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
-		for _, peerListener := range []bool{false, true} {
+		// the scheme of etcd's peer listener, or none for a plain listener
+		for _, scheme := range []string{"", "http", "unix"} {
 			for _, active := range []bool{false, true} {
-				if !peerListener && !active {
+				if scheme == "" && !active {
 					continue // no read timeout: nothing ends a stalled sender
 				}
-				t.Run(fmt.Sprintf("http2=%v,peerListener=%v,active=%v", http2, peerListener, active), func(t *testing.T) {
+				t.Run(fmt.Sprintf("http2=%v,scheme=%v,active=%v", http2, scheme, active), func(t *testing.T) {
 					t.Parallel()
-					testTransportStopEndsSnapshotReceive(t, http2, peerListener, active)
+					testTransportStopEndsSnapshotReceive(t, http2, scheme, active)
 				})
 			}
 		}
@@ -82,7 +85,7 @@ func (c pausingConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-func testTransportStopEndsSnapshotReceive(t *testing.T, http2, peerListener, active bool) {
+func testTransportStopEndsSnapshotReceive(t *testing.T, http2 bool, scheme string, active bool) {
 	d := t.TempDir()
 	tr := &Transport{Logger: zaptest.NewLogger(t), ID: types.ID(1), ClusterID: types.ID(1), Raft: &fakeRaft{}}
 	require.NoError(t, tr.Start())
@@ -93,10 +96,14 @@ func testTransportStopEndsSnapshotReceive(t *testing.T, http2, peerListener, act
 		assert.Equal(t, http2, r.ProtoMajor == 2)
 		h.ServeHTTP(w, r)
 	}))
-	if peerListener {
+	if scheme != "" {
 		// as embed's peer listeners: every read sets a new deadline
 		srv.Listener.Close()
-		l, err := transport.NewListenerWithOpts("127.0.0.1:0", "http", transport.WithTimeout(ConnReadTimeout, ConnWriteTimeout))
+		addr := "127.0.0.1:0"
+		if scheme == "unix" {
+			addr = filepath.Join(t.TempDir(), "s")
+		}
+		l, err := transport.NewListenerWithOpts(addr, scheme, transport.WithTimeout(ConnReadTimeout, ConnWriteTimeout))
 		require.NoError(t, err)
 		srv.Listener = pausingListener{l}
 	}
@@ -107,12 +114,20 @@ func testTransportStopEndsSnapshotReceive(t *testing.T, http2, peerListener, act
 		srv.Start()
 	}
 	defer srv.Close()
+	url := srv.URL
+	if scheme == "unix" {
+		_, addr, _ := strings.Cut(url, "://")
+		url = strings.TrimSuffix(url, addr) + "example.com" // a name in httptest's certificate
+		srv.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", srv.Listener.Addr().String())
+		}
+	}
 
 	pr, pw := io.Pipe()
 	defer pw.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, pr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, pr)
 	require.NoError(t, err)
 	req.Header.Set("X-Etcd-Cluster-ID", types.ID(1).String())
 	req.Header.Set("X-Server-Version", version.Version)

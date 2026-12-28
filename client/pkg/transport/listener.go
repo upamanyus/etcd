@@ -50,12 +50,20 @@ func NewListenerWithOpts(addr, scheme string, opts ...ListenerOption) (net.Liste
 }
 
 func newListener(addr, scheme string, opts ...ListenerOption) (net.Listener, error) {
+	lnOpts := newListenOpts(opts...)
+
 	if scheme == "unix" || scheme == "unixs" {
 		// unix sockets via unix://laddr
-		return NewUnixListener(addr)
+		ln, err := NewUnixListener(addr)
+		if err != nil || !lnOpts.IsTimeout() {
+			return ln, err
+		}
+		return &rwTimeoutListener{
+			Listener:     ln,
+			readTimeout:  lnOpts.readTimeout,
+			writeTimeout: lnOpts.writeTimeout,
+		}, nil
 	}
-
-	lnOpts := newListenOpts(opts...)
 
 	switch {
 	case lnOpts.IsSocketOpts():

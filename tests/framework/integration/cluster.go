@@ -529,11 +529,24 @@ func isMembersEqual(membs []*pb.Member, wmembs []*pb.Member) bool {
 		protocmp.IgnoreFields(&pb.Member{}, "ID"))
 }
 
-func NewLocalListener(t testutil.TB) net.Listener {
+func localAddr() string {
 	c := atomic.AddInt32(&UniqueCount, 1)
 	// Go 1.8+ allows only numbers in port
-	addr := fmt.Sprintf("127.0.0.1:%05d%05d", c+BasePort, os.Getpid())
-	return NewListenerWithAddr(t, addr)
+	return fmt.Sprintf("127.0.0.1:%05d%05d", c+BasePort, os.Getpid())
+}
+
+func NewLocalListener(t testutil.TB) net.Listener {
+	return NewListenerWithAddr(t, localAddr())
+}
+
+// newPeerListener listens with the timeouts of embed's peer listeners.
+func newPeerListener(t testutil.TB, addr string) net.Listener {
+	t.Logf("Creating peer listener with addr: %v", addr)
+	l, err := transport.NewListenerWithOpts(addr, "unix", transport.WithTimeout(rafthttp.ConnReadTimeout, rafthttp.ConnWriteTimeout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }
 
 func NewListenerWithAddr(t testutil.TB, addr string) net.Listener {
@@ -631,7 +644,7 @@ func MustNewMember(t testutil.TB, mcfg MemberConfig) *Member {
 	peerScheme := SchemeFromTLSInfo(mcfg.PeerTLS)
 	clientScheme := SchemeFromTLSInfo(mcfg.ClientTLS)
 
-	pln := NewLocalListener(t)
+	pln := newPeerListener(t, localAddr())
 	m.PeerListeners = []net.Listener{pln}
 	m.PeerURLs, err = types.NewURLs([]string{peerScheme + "://" + pln.Addr().String()})
 	if err != nil {
@@ -1269,7 +1282,7 @@ func (m *Member) Restart(t testutil.TB) error {
 	)
 	newPeerListeners := make([]net.Listener, 0)
 	for _, ln := range m.PeerListeners {
-		newPeerListeners = append(newPeerListeners, NewListenerWithAddr(t, ln.Addr().String()))
+		newPeerListeners = append(newPeerListeners, newPeerListener(t, ln.Addr().String()))
 	}
 	m.PeerListeners = newPeerListeners
 	newClientListeners := make([]net.Listener, 0)
